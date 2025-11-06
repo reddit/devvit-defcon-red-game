@@ -63,15 +63,17 @@ export const App = () => {
     }
   };
 
-  // Send chat message to advisor
-  const handleSendMessage = async (advisor: AdvisorId, question: string) => {
+  // Send chat message to advisors (conference-call mode)
+  const handleSendMessage = async (question: string) => {
     if (!sessionId) return;
 
     try {
+      // In conference-call mode, send to walker by default
+      // TODO: Update backend to support true conference-call mode
       const response = await fetch('/api/game/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, advisor, question }),
+        body: JSON.stringify({ sessionId, advisor: 'walker', question }),
       });
 
       if (response.ok) {
@@ -169,6 +171,7 @@ export const App = () => {
           <div className="flex-none">
             <ChatInput
               onSendMessage={handleSendMessage}
+              advisors={gameState.advisors}
               disabled={gameState.clock.phase !== 'preImpact'}
             />
           </div>
