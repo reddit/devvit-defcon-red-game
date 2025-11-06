@@ -1,0 +1,295 @@
+import { ThreatTrack } from '../../shared/types/api';
+
+interface MissileMapProps {
+  threatTrack: ThreatTrack;
+  tMinusSeconds: number;
+  initialTimeSeconds: number;
+}
+
+// Convert lat/lon to equirectangular projection coordinates
+// viewBox: 0 0 1000 500 (2:1 aspect ratio for equirectangular)
+function latLonToXY(lat: number, lon: number): { x: number; y: number } {
+  const x = ((lon + 180) * 1000) / 360;
+  const y = ((90 - lat) * 500) / 180;
+  return { x, y };
+}
+
+export function MissileMap({ threatTrack, tMinusSeconds, initialTimeSeconds }: MissileMapProps) {
+  // Calculate progress (0 to 1)
+  const progress = 1 - tMinusSeconds / initialTimeSeconds;
+
+  // Target: Chicago (41.8°N, 87.6°W)
+  const target = latLonToXY(41.8, -87.6);
+
+  // Get highest probability origin
+  const origins = threatTrack.confidenceLaunchOrigin;
+  const topOrigin = Object.entries(origins).sort((a, b) => b[1] - a[1])[0] || ['Unknown', 1];
+
+  // Origin locations with uncertainty (geographically accurate)
+  const originLocations: Record<
+    string,
+    { lat: number; lon: number; uncertainty: number; displayName: string }
+  > = {
+    DPRK: { lat: 39.0, lon: 125.8, uncertainty: 30, displayName: 'DPRK' }, // Pyongyang area
+    Russia: { lat: 55.8, lon: 37.6, uncertainty: 60, displayName: 'Russia' }, // Moscow
+    China: { lat: 39.9, lon: 116.4, uncertainty: 50, displayName: 'China' }, // Beijing
+    Iran: { lat: 35.7, lon: 51.4, uncertainty: 40, displayName: 'Iran' }, // Tehran
+    Unknown: { lat: 45.0, lon: 100.0, uncertainty: 100, displayName: 'Unknown' },
+  };
+
+  const originData = originLocations[topOrigin[0]] || originLocations.Unknown;
+  const originPos = latLonToXY(originData.lat, originData.lon);
+
+  // For trajectories from Asia to North America, they go eastward over Pacific
+  // This means wrapping around the map. We'll handle this by extending past the right edge
+  const isEastwardTrajectory = originPos.x > target.x + 500; // More than halfway apart
+
+  // Calculate trajectory path - for eastward, extend beyond map edge
+  let trajectoryTargetX = target.x;
+  let trajectoryOriginX = originPos.x;
+
+  if (isEastwardTrajectory) {
+    // Extend target to the right (as if map continues)
+    trajectoryTargetX = target.x + 1000;
+  }
+
+  // Calculate current missile position along arc (Great Circle approximation)
+  const arcHeight = 80; // Height of arc for visual effect
+  let currentX = trajectoryOriginX + (trajectoryTargetX - trajectoryOriginX) * progress;
+  const currentY = originPos.y + (target.y - originPos.y) * progress - Math.sin(progress * Math.PI) * arcHeight;
+
+  // Wrap current position back to map coordinates
+  if (currentX > 1000) {
+    currentX = currentX - 1000;
+  }
+
+  // Generate arc path for trajectory
+  const generateArcPath = () => {
+    const midX = (trajectoryOriginX + trajectoryTargetX) / 2;
+    const midY = (originPos.y + target.y) / 2 - arcHeight;
+
+    if (isEastwardTrajectory) {
+      // Draw two segments: origin to right edge, then left edge to target
+      const edgeY = originPos.y + (target.y - originPos.y) * ((1000 - trajectoryOriginX) / (trajectoryTargetX - trajectoryOriginX)) -
+                    Math.sin(((1000 - trajectoryOriginX) / (trajectoryTargetX - trajectoryOriginX)) * Math.PI) * arcHeight;
+      const leftEdgeY = originPos.y + (target.y - originPos.y) * ((1000 - trajectoryOriginX) / (trajectoryTargetX - trajectoryOriginX)) -
+                        Math.sin(((1000 - trajectoryOriginX) / (trajectoryTargetX - trajectoryOriginX)) * Math.PI) * arcHeight;
+
+      return `M ${trajectoryOriginX} ${originPos.y} Q ${(trajectoryOriginX + 1000) / 2} ${(originPos.y + edgeY) / 2 - arcHeight / 2} 1000 ${edgeY}
+              M 0 ${leftEdgeY} Q ${target.x / 2} ${(leftEdgeY + target.y) / 2 - arcHeight / 2} ${target.x} ${target.y}`;
+    }
+
+    return `M ${trajectoryOriginX} ${originPos.y} Q ${midX} ${midY} ${target.x} ${target.y}`;
+  };
+
+  const getInterceptStatusColor = () => {
+    switch (threatTrack.interceptStatus) {
+      case 'success':
+        return '#10b981';
+      case 'failure':
+        return '#ef4444';
+      case 'launched':
+        return '#fbbf24';
+      default:
+        return '#ef4444';
+    }
+  };
+
+  return (
+    <div className="relative w-full h-full bg-slate-950 rounded-lg border-2 border-red-900/50 overflow-hidden">
+      <svg viewBox="0 0 1000 500" className="w-full h-full" preserveAspectRatio="xMidYMid meet">
+        {/* Background */}
+        <defs>
+          {/* Glow filters */}
+          <filter id="glow">
+            <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+            <feMerge>
+              <feMergeNode in="coloredBlur"/>
+              <feMergeNode in="SourceGraphic"/>
+            </feMerge>
+          </filter>
+
+          {/* World map image pattern */}
+          <pattern id="worldmap" x="0" y="0" width="1" height="1" patternUnits="objectBoundingBox">
+            <image href="world-map.jpg" x="0" y="0" width="1000" height="500" preserveAspectRatio="xMidYMid slice" opacity="0.3" />
+          </pattern>
+        </defs>
+
+        {/* Dark background with world map */}
+        <rect width="1000" height="500" fill="#0a0f1a" />
+        <rect width="1000" height="500" fill="url(#worldmap)" />
+
+        {/* Grid overlay for military aesthetic */}
+        <g opacity="0.15" stroke="#1e293b" strokeWidth="0.5">
+          {[...Array(20)].map((_, i) => (
+            <line key={`h${i}`} x1="0" y1={i * 25} x2="1000" y2={i * 25} />
+          ))}
+          {[...Array(40)].map((_, i) => (
+            <line key={`v${i}`} x1={i * 25} y1="0" x2={i * 25} y2="500" />
+          ))}
+        </g>
+
+        {/* Origin uncertainty zone */}
+        <g opacity="0.3">
+          <circle
+            cx={originPos.x}
+            cy={originPos.y}
+            r={originData.uncertainty}
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth="2"
+            strokeDasharray="5,5"
+          >
+            <animate
+              attributeName="r"
+              values={`${originData.uncertainty};${originData.uncertainty + 10};${originData.uncertainty}`}
+              dur="2s"
+              repeatCount="indefinite"
+            />
+          </circle>
+          <circle
+            cx={originPos.x}
+            cy={originPos.y}
+            r={originData.uncertainty * 0.7}
+            fill="#f59e0b"
+            opacity="0.1"
+          />
+        </g>
+
+        {/* Launch origin marker */}
+        <g>
+          <circle cx={originPos.x} cy={originPos.y} r="6" fill="#f59e0b" filter="url(#glow)">
+            <animate attributeName="opacity" values="1;0.5;1" dur="1.5s" repeatCount="indefinite" />
+          </circle>
+          <text
+            x={originPos.x}
+            y={originPos.y - 15}
+            fontSize="10"
+            fill="#f59e0b"
+            textAnchor="middle"
+            className="font-mono font-bold"
+          >
+            {originData.displayName} {Math.round(topOrigin[1] * 100)}%
+          </text>
+        </g>
+
+        {/* Chicago target marker */}
+        <g>
+          <circle cx={target.x} cy={target.y} r="8" fill="#ef4444" className="animate-pulse" filter="url(#glow)" />
+          <circle cx={target.x} cy={target.y} r="15" fill="none" stroke="#ef4444" strokeWidth="2" opacity="0.5">
+            <animate attributeName="r" from="15" to="30" dur="1.5s" repeatCount="indefinite" />
+            <animate attributeName="opacity" from="0.5" to="0" dur="1.5s" repeatCount="indefinite" />
+          </circle>
+          <text
+            x={target.x}
+            y={target.y - 25}
+            fontSize="12"
+            fill="#ef4444"
+            textAnchor="middle"
+            className="font-mono font-bold"
+          >
+            CHICAGO
+          </text>
+        </g>
+
+        {/* Trajectory arc */}
+        <path
+          d={generateArcPath()}
+          stroke="#dc2626"
+          strokeWidth="3"
+          fill="none"
+          strokeDasharray="8,4"
+          opacity="0.7"
+          filter="url(#glow)"
+        />
+
+        {/* Missile position */}
+        {progress < 1 && progress > 0 && threatTrack.interceptStatus !== 'success' && (
+          <g>
+            <circle cx={currentX} cy={currentY} r="8" fill="#fbbf24" filter="url(#glow)">
+              <animate attributeName="r" values="8;12;8" dur="0.5s" repeatCount="indefinite" />
+            </circle>
+            <circle
+              cx={currentX}
+              cy={currentY}
+              r="15"
+              fill="none"
+              stroke="#fbbf24"
+              strokeWidth="2"
+              opacity="0.8"
+            >
+              <animate attributeName="r" from="15" to="30" dur="1s" repeatCount="indefinite" />
+              <animate attributeName="opacity" from="0.8" to="0" dur="1s" repeatCount="indefinite" />
+            </circle>
+
+            {/* Missile trail */}
+            <line
+              x1={originPos.x}
+              y1={originPos.y}
+              x2={currentX}
+              y2={currentY}
+              stroke="#fbbf24"
+              strokeWidth="2"
+              opacity="0.3"
+              strokeDasharray="3,3"
+            />
+          </g>
+        )}
+
+        {/* Intercept indicator */}
+        {threatTrack.interceptStatus !== 'none' && (
+          <g>
+            <circle
+              cx={currentX}
+              cy={currentY}
+              r="25"
+              fill="none"
+              stroke={getInterceptStatusColor()}
+              strokeWidth="3"
+            >
+              <animate attributeName="r" from="25" to="40" dur="1s" repeatCount="indefinite" />
+              <animate attributeName="opacity" from="1" to="0" dur="1s" repeatCount="indefinite" />
+            </circle>
+            {threatTrack.interceptStatus === 'success' && (
+              <text
+                x={currentX}
+                y={currentY + 50}
+                fontSize="12"
+                fill="#10b981"
+                textAnchor="middle"
+                className="font-mono font-bold"
+              >
+                INTERCEPTED
+              </text>
+            )}
+          </g>
+        )}
+
+        {/* ETA Overlay */}
+        <g>
+          <rect x="820" y="10" width="170" height="60" fill="#000000" opacity="0.8" rx="5" />
+          <text x="835" y="30" fontSize="10" fill="#94a3b8" className="font-mono">
+            ETA TO IMPACT
+          </text>
+          <text x="835" y="55" fontSize="24" fill="#ef4444" className="font-mono font-bold digital-display">
+            {Math.floor(tMinusSeconds / 60)}:{(tMinusSeconds % 60).toString().padStart(2, '0')}
+          </text>
+        </g>
+
+        {/* Status overlay */}
+        <g>
+          <rect x="10" y="10" width="180" height="50" fill="#000000" opacity="0.8" rx="5" />
+          <text x="25" y="30" fontSize="10" fill="#94a3b8" className="font-mono">
+            TRACKING STATUS
+          </text>
+          <text x="25" y="50" fontSize="12" fill={getInterceptStatusColor()} className="font-mono font-bold">
+            {threatTrack.interceptStatus === 'none' && 'INBOUND'}
+            {threatTrack.interceptStatus === 'launched' && 'INTERCEPT ACTIVE'}
+            {threatTrack.interceptStatus === 'success' && 'THREAT NEUTRALIZED'}
+            {threatTrack.interceptStatus === 'failure' && 'INTERCEPT FAILED'}
+          </text>
+        </g>
+      </svg>
+    </div>
+  );
+}

@@ -1,0 +1,139 @@
+import { redis } from '@devvit/web/server';
+import { GameState, GameConfig, ChatMessage, GameOutcome } from '../../shared/types/api';
+import { createInitialState } from './scenarios';
+
+// Session expires after 2 hours of inactivity
+const SESSION_TTL_SECONDS = 7200;
+
+/**
+ * Generate a unique session ID
+ */
+export function generateSessionId(): string {
+  return `game_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+}
+
+/**
+ * Get Redis key for session state
+ */
+function getStateKey(sessionId: string): string {
+  return `session:${sessionId}:state`;
+}
+
+/**
+ * Get Redis key for session config
+ */
+function getConfigKey(sessionId: string): string {
+  return `session:${sessionId}:config`;
+}
+
+/**
+ * Create a new game session
+ */
+export async function createSession(config: GameConfig): Promise<GameState> {
+  const sessionId = generateSessionId();
+  const state = createInitialState(sessionId, config);
+
+  // Save state and config to Redis
+  await Promise.all([
+    redis.set(getStateKey(sessionId), JSON.stringify(state), {
+      expiration: new Date(Date.now() + SESSION_TTL_SECONDS * 1000),
+    }),
+    redis.set(getConfigKey(sessionId), JSON.stringify(config), {
+      expiration: new Date(Date.now() + SESSION_TTL_SECONDS * 1000),
+    }),
+  ]);
+
+  return state;
+}
+
+/**
+ * Load game state from Redis
+ */
+export async function loadState(sessionId: string): Promise<GameState | null> {
+  const stateJson = await redis.get(getStateKey(sessionId));
+
+  if (!stateJson) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(stateJson) as GameState;
+  } catch (error) {
+    console.error(`Failed to parse game state for session ${sessionId}:`, error);
+    return null;
+  }
+}
+
+/**
+ * Save game state to Redis
+ */
+export async function saveState(state: GameState): Promise<void> {
+  await redis.set(getStateKey(state.sessionId), JSON.stringify(state), {
+    expiration: new Date(Date.now() + SESSION_TTL_SECONDS * 1000),
+  });
+}
+
+/**
+ * Load game config from Redis
+ */
+export async function loadConfig(sessionId: string): Promise<GameConfig | null> {
+  const configJson = await redis.get(getConfigKey(sessionId));
+
+  if (!configJson) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(configJson) as GameConfig;
+  } catch (error) {
+    console.error(`Failed to parse game config for session ${sessionId}:`, error);
+    return null;
+  }
+}
+
+/**
+ * Add a message to the game state
+ */
+export async function addMessage(sessionId: string, message: ChatMessage): Promise<void> {
+  const state = await loadState(sessionId);
+
+  if (!state) {
+    throw new Error(`Session ${sessionId} not found`);
+  }
+
+  state.messages.push(message);
+  await saveState(state);
+}
+
+/**
+ * Update game outcome
+ */
+export async function setOutcome(sessionId: string, outcome: GameOutcome): Promise<void> {
+  const state = await loadState(sessionId);
+
+  if (!state) {
+    throw new Error(`Session ${sessionId} not found`);
+  }
+
+  state.outcome = outcome;
+  state.clock.phase = 'ended';
+  await saveState(state);
+}
+
+/**
+ * Delete a game session
+ */
+export async function deleteSession(sessionId: string): Promise<void> {
+  await Promise.all([
+    redis.del(getStateKey(sessionId)),
+    redis.del(getConfigKey(sessionId)),
+  ]);
+}
+
+/**
+ * Check if a session exists
+ */
+export async function sessionExists(sessionId: string): Promise<boolean> {
+  const stateJson = await redis.get(getStateKey(sessionId));
+  return stateJson !== null;
+}
