@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { GameState, AdvisorId, GameConfig } from '../shared/types/api';
-import { CountdownTimer } from './components/CountdownTimer';
-import { MissileMap } from './components/MissileMap';
+import { Globe3D } from './components/Globe3D';
 import { ChatFeed } from './components/ChatFeed';
 import { ChatInput } from './components/ChatInput';
 import { GameOutcome } from './components/GameOutcome';
@@ -149,25 +148,16 @@ export const App = () => {
 
   return (
     <div className="h-screen bg-slate-950 text-white flex flex-col overflow-hidden">
-      {/* Timer header - only shown on desktop */}
-      <div className="hidden md:flex flex-none p-3 justify-center border-b border-slate-800 bg-black/50">
-        <CountdownTimer tMinusSeconds={gameState.clock.tMinusSeconds} />
-      </div>
-
       {/* Main content - map and chat side by side */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0">
-        {/* Map - 60% width on desktop, top on mobile */}
+        {/* Globe - 60% width on desktop, top on mobile */}
         {gameState.threatTracks[0] && (
-          <div className="relative flex-1 md:w-3/5 p-2">
-            <MissileMap
+          <div className="flex-1 md:w-3/5 p-2">
+            <Globe3D
               threatTrack={gameState.threatTracks[0]}
               tMinusSeconds={gameState.clock.tMinusSeconds}
               initialTimeSeconds={initialTimeSeconds}
             />
-            {/* Timer overlay - only shown on mobile */}
-            <div className="md:hidden absolute top-3 left-1/2 transform -translate-x-1/2 z-10">
-              <CountdownTimer tMinusSeconds={gameState.clock.tMinusSeconds} />
-            </div>
           </div>
         )}
 

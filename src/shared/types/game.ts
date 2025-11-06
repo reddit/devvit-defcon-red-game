@@ -10,7 +10,16 @@ export type OrderType =
   | 'SET_DEFCON'
   | 'AUTHORIZE_INTERCEPT'
   | 'WARN_PUBLIC'
-  | 'OPEN_HOTLINE';
+  | 'OPEN_HOTLINE'
+  | 'LAUNCH_RETALIATION'
+  | 'EVACUATE_CITY'
+  | 'AUTHORIZE_CONTINUITY'
+  | 'RECALL_BOMBERS'
+  | 'CONVENTIONAL_STRIKE'
+  | 'DEPLOY_THAAD'
+  | 'CANCEL_ORDER'
+  | 'REQUEST_INTEL'
+  | 'CONSULT_CABINET';
 
 export type MessageRole = 'advisor' | 'player' | 'system';
 
@@ -30,10 +39,48 @@ export interface Clock {
 // SCENARIO
 // ============================================================================
 
-export interface Scenario {
-  id: string;
-  trueAttribution: string;
-  publicAttributionGuess: Record<string, number>;
+export type ScenarioId =
+  | 'rogue_dprk_slbm'
+  | 'russian_false_flag'
+  | 'pla_tech_demo'
+  | 'iranian_proxy'
+  | 'cyber_spoof'
+  | 'us_accident';
+
+export interface ScenarioDefinition {
+  id: ScenarioId;
+  name: string;
+  summary: string;
+  trueAttribution: 'DPRK' | 'Russia' | 'China' | 'Iran' | 'None' | 'USA';
+  intentionalAttack: boolean; // false for accidents/tests gone wrong
+  warheadArmed: boolean; // will it actually detonate?
+
+  // Behavioral modifiers
+  radarSignature: string;
+  commsPatterns: {
+    DPRK: string;
+    Russia: string;
+    China: string;
+  };
+  foreignPostureModifiers: {
+    Russia: { alertBias: number; hairTriggerMod: number };
+    China: { alertBias: number; hairTriggerMod: number };
+    DPRK: { hairTriggerMod: number };
+  };
+
+  // Attribution evolution - how confidence changes over time
+  attributionTimeline: Array<{
+    atTMinus: number; // when this update triggers
+    confidenceUpdates: Record<string, number>; // new confidence values
+    intelBrief?: string; // what Walker would say
+  }>;
+
+  // Scenario-specific events
+  events: Array<{
+    atTMinus: number;
+    description: string;
+    triggerAdvisorComment?: AdvisorId;
+  }>;
 }
 
 // ============================================================================
@@ -114,6 +161,21 @@ export interface ChatMessage {
   from?: string; // advisor ID or 'player' or 'system'
   content: string;
   tMinus?: number; // snapshot of time when message was created
+  conversationId?: string; // for threading
+  replyTo?: string[]; // IDs of messages being replied to
+}
+
+export interface HotlineDialogue {
+  country: 'Russia' | 'China' | 'DPRK';
+  openedAt: number; // T-minus when opened
+  closedAt?: number;
+  messages: Array<{
+    id: string;
+    role: 'player' | 'foreign';
+    content: string;
+    tMinus: number;
+    timestamp: number;
+  }>;
 }
 
 // ============================================================================
@@ -124,6 +186,24 @@ export interface Order {
   orderType: OrderType;
   payload: Record<string, unknown>;
   timestamp: number;
+}
+
+export interface PendingOrder {
+  id: string;
+  order: Order;
+  proposedAt: number; // T-minus when proposed
+  requiresConfirmation: boolean;
+  requiresAuthCode: boolean; // for nuclear orders
+  advisorReactions: Array<{
+    advisor: AdvisorId;
+    stance: 'support' | 'oppose' | 'neutral';
+    message: string;
+  }>;
+}
+
+export interface NuclearAuthentication {
+  launchCode: string; // "the biscuit" - shown to player for nuclear authentication
+  codeExpiry: number; // changes periodically for realism
 }
 
 // ============================================================================
@@ -146,7 +226,7 @@ export interface GameOutcome {
 export interface GameState {
   sessionId: string;
   clock: Clock;
-  scenario: Scenario;
+  scenario: ScenarioDefinition; // Full scenario definition (hidden from client)
   threatTracks: ThreatTrack[];
   usPosture: USPosture;
   foreignPosture: ForeignPosture;
@@ -155,6 +235,13 @@ export interface GameState {
   messages: ChatMessage[];
   eventLog: string[];
   outcome?: GameOutcome;
+
+  // V2 additions
+  pendingOrders: PendingOrder[];
+  activeHotlines: HotlineDialogue[];
+  nuclearAuth: NuclearAuthentication;
+  lastProactiveBriefing: Record<AdvisorId, number>; // T-minus when each advisor last spoke proactively
+  postImpactTimer?: number; // Seconds remaining in post-impact phase (120s)
 }
 
 // ============================================================================

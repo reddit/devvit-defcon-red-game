@@ -276,20 +276,17 @@ export function MissileMap({ threatTrack, tMinusSeconds, initialTimeSeconds }: M
           </text>
         </g>
 
-        {/* Status overlay */}
-        <g>
-          <rect x="10" y="10" width="180" height="50" fill="#000000" opacity="0.8" rx="5" />
-          <text x="25" y="30" fontSize="10" fill="#94a3b8" className="font-mono">
-            TRACKING STATUS
-          </text>
-          <text x="25" y="50" fontSize="12" fill={getInterceptStatusColor()} className="font-mono font-bold">
-            {threatTrack.interceptStatus === 'none' && 'INBOUND'}
-            {threatTrack.interceptStatus === 'launched' && 'INTERCEPT ACTIVE'}
-            {threatTrack.interceptStatus === 'success' && 'THREAT NEUTRALIZED'}
-            {threatTrack.interceptStatus === 'failure' && 'INTERCEPT FAILED'}
-          </text>
-        </g>
       </svg>
+      {/* Status overlay */}
+      <div className="absolute top-4 left-4 bg-black/80 rounded px-4 py-3 w-[180px]">
+        <div className="text-[10px] text-slate-400 font-mono">TRACKING STATUS</div>
+        <div className={`text-xs font-mono font-bold ${getInterceptStatusColor() === '#10b981' ? 'text-green-500' : getInterceptStatusColor() === '#ef4444' ? 'text-red-500' : 'text-yellow-500'}`} style={{ color: getInterceptStatusColor() }}>
+          {threatTrack.interceptStatus === 'none' && 'INBOUND'}
+          {threatTrack.interceptStatus === 'launched' && 'INTERCEPT ACTIVE'}
+          {threatTrack.interceptStatus === 'success' && 'THREAT NEUTRALIZED'}
+          {threatTrack.interceptStatus === 'failure' && 'INTERCEPT FAILED'}
+        </div>
+      </div>
     </div>
   );
 }
