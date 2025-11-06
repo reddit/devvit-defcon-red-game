@@ -113,6 +113,31 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         content: `DEFCON RED initiated. ${initialMessage}`,
         tMinus: initialTimeSeconds,
       },
+      // Initial briefings from each advisor
+      {
+        id: `msg_${Date.now()}_walker_brief`,
+        timestamp: Date.now() + 100,
+        role: 'advisor',
+        from: 'walker',
+        content: `Sir, this is Captain Walker, Situation Room Watch Officer. ${scenario.radarSignature}. We're tracking the object with all available sensors. Chicago is the projected impact point. Current ETA: ${Math.floor(initialTimeSeconds / 60)} minutes.`,
+        tMinus: initialTimeSeconds,
+      },
+      {
+        id: `msg_${Date.now()}_baerington_brief`,
+        timestamp: Date.now() + 200,
+        role: 'advisor',
+        from: 'baerington',
+        content: `Mr. President, Jake Baerington here. Attribution is still developing. We need to avoid premature action that could trigger miscalculation. Diplomatic channels are standing by.`,
+        tMinus: initialTimeSeconds,
+      },
+      {
+        id: `msg_${Date.now()}_brady_brief`,
+        timestamp: Date.now() + 300,
+        role: 'advisor',
+        from: 'brady',
+        content: `Sir, General Brady, STRATCOM. Nuclear forces are at DEFCON ${state.usPosture.defcon.STRATCOM}. We have response options prepared. Standing by for your orders, Mr. President.`,
+        tMinus: initialTimeSeconds,
+      },
     ],
     eventLog: [`T-${initialTimeSeconds}s: Session started. Scenario: ${scenario.name}`],
 

@@ -16,7 +16,7 @@ import {
 } from '../shared/types/api';
 import { redis, reddit, createServer, context, getServerPort, settings } from '@devvit/web/server';
 import { createPost } from './core/post';
-import { createSession, loadState, saveState } from './game/state';
+import { createSession, loadState, saveState, sanitizeStateForClient } from './game/state';
 import { advanceTick, shouldAutoTick } from './game/tick';
 import { applyOrder } from './game/orders';
 import { checkEarlyEnding } from './game/outcomes';
@@ -74,7 +74,7 @@ router.post<unknown, StartGameResponse | { error: string }, StartGameRequest>(
 
       res.json({
         sessionId: state.sessionId,
-        state,
+        state: sanitizeStateForClient(state),
       });
     } catch (error) {
       console.error('Error starting game:', error);
@@ -110,7 +110,7 @@ router.get<unknown, GameStatusResponse | { error: string }>(
         await saveState(state);
       }
 
-      res.json({ state });
+      res.json({ state: sanitizeStateForClient(state) });
     } catch (error) {
       console.error('Error getting game status:', error);
       res.status(500).json({ error: 'Failed to get game status' });
@@ -142,7 +142,7 @@ router.post<unknown, TickResponse | { error: string }, TickRequest>(
       state = await advanceTick(state);
       await saveState(state);
 
-      res.json({ state });
+      res.json({ state: sanitizeStateForClient(state) });
     } catch (error) {
       console.error('Error advancing tick:', error);
       res.status(500).json({ error: 'Failed to advance tick' });

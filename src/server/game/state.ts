@@ -137,3 +137,36 @@ export async function sessionExists(sessionId: string): Promise<boolean> {
   const stateJson = await redis.get(getStateKey(sessionId));
   return stateJson !== null;
 }
+
+/**
+ * Sanitize game state for client (remove scenario ground truth)
+ */
+export function sanitizeStateForClient(state: GameState): GameState {
+  // Create a shallow copy
+  const sanitized = { ...state };
+
+  // Replace full scenario with only safe metadata
+  sanitized.scenario = {
+    ...state.scenario,
+    // Keep only cosmetic info
+    id: state.scenario.id,
+    name: state.scenario.name,
+    summary: state.scenario.summary,
+    radarSignature: state.scenario.radarSignature,
+    commsPatterns: state.scenario.commsPatterns,
+    // REMOVE ground truth
+    trueAttribution: 'CLASSIFIED' as any,
+    intentionalAttack: false, // Don't reveal
+    warheadArmed: false, // Don't reveal
+    // Remove attribution timeline and events - these would give away the answer
+    attributionTimeline: [],
+    events: [],
+    foreignPostureModifiers: {
+      Russia: { alertBias: 0, hairTriggerMod: 0 },
+      China: { alertBias: 0, hairTriggerMod: 0 },
+      DPRK: { hairTriggerMod: 0 },
+    },
+  };
+
+  return sanitized;
+}
