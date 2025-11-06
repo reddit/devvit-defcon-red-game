@@ -23,6 +23,12 @@ export async function advanceTick(state: GameState): Promise<GameState> {
   // Natural drift in advisor stress and foreign hairTrigger
   applyNaturalDrift(state);
 
+  // Apply scenario-driven attribution updates
+  applyScenarioAttributionUpdates(state);
+
+  // Trigger scenario events
+  await triggerScenarioEvents(state);
+
   // Check for intercept resolution
   resolveIntercepts(state);
 
@@ -32,7 +38,19 @@ export async function advanceTick(state: GameState): Promise<GameState> {
   // Check if we've reached impact
   if (state.clock.tMinusSeconds <= 0 && state.clock.phase === 'preImpact') {
     state.clock.phase = 'postImpact';
+    state.postImpactTimer = 120; // 2 minutes to respond post-impact
     await resolveImpact(state);
+  }
+
+  // Handle post-impact phase countdown
+  if (state.clock.phase === 'postImpact' && state.postImpactTimer !== undefined) {
+    state.postImpactTimer = Math.max(0, state.postImpactTimer - state.clock.tickSeconds);
+
+    // End game when post-impact timer expires
+    if (state.postImpactTimer <= 0) {
+      state.clock.phase = 'ended';
+      state.eventLog.push(`Post-impact phase ended. Game concluded.`);
+    }
   }
 
   return state;
@@ -108,10 +126,108 @@ function resolveIntercepts(state: GameState): void {
 }
 
 /**
+ * Apply scenario-driven attribution confidence updates based on timeline
+ */
+function applyScenarioAttributionUpdates(state: GameState): void {
+  const currentTMinus = state.clock.tMinusSeconds;
+  const scenario = state.scenario;
+
+  // V2 feature - skip if scenario doesn't have attribution timeline (old format)
+  if (!scenario.attributionTimeline || !Array.isArray(scenario.attributionTimeline)) {
+    return;
+  }
+
+  // Check if current T-minus matches any attribution timeline entry
+  // Allow a 2-second window to account for tick timing
+  const matchingEntry = scenario.attributionTimeline.find(
+    (entry) => Math.abs(entry.atTMinus - currentTMinus) <= 2
+  );
+
+  if (matchingEntry && state.threatTracks.length > 0) {
+    // Apply confidence updates to primary threat track
+    const track = state.threatTracks[0];
+    track.confidenceLaunchOrigin = { ...matchingEntry.confidenceUpdates };
+
+    // If there's an intel brief, add it as a message from Walker
+    if (matchingEntry.intelBrief) {
+      const message: ChatMessage = {
+        id: `msg_${Date.now()}_intel_update`,
+        timestamp: Date.now(),
+        role: 'advisor',
+        from: 'walker',
+        content: matchingEntry.intelBrief,
+        tMinus: currentTMinus,
+      };
+      state.messages.push(message);
+    }
+
+    state.eventLog.push(
+      `T-${currentTMinus}s: Attribution confidence updated based on new intelligence`
+    );
+  }
+}
+
+/**
+ * Trigger scenario-specific events based on timeline
+ */
+async function triggerScenarioEvents(state: GameState): Promise<void> {
+  const currentTMinus = state.clock.tMinusSeconds;
+  const scenario = state.scenario;
+
+  // V2 feature - skip if scenario doesn't have events timeline (old format)
+  if (!scenario.events || !Array.isArray(scenario.events)) {
+    return;
+  }
+
+  // Check if current T-minus matches any scenario events
+  // Allow a 2-second window to account for tick timing
+  const matchingEvents = scenario.events.filter(
+    (event) => Math.abs(event.atTMinus - currentTMinus) <= 2
+  );
+
+  for (const event of matchingEvents) {
+    // Add event to log
+    state.eventLog.push(`T-${currentTMinus}s: ${event.description}`);
+
+    // If this event should trigger an advisor comment, add it
+    if (event.triggerAdvisorComment) {
+      const advisorId = event.triggerAdvisorComment;
+      const advisor = state.advisors[advisorId];
+
+      // Create contextual message based on event and advisor
+      let comment = '';
+      if (advisorId === 'walker') {
+        comment = `Sir, ${event.description}. This is significant.`;
+      } else if (advisorId === 'baerington') {
+        comment = `Mr. President, I need to inform you: ${event.description}. We should consider our options carefully.`;
+      } else if (advisorId === 'brady') {
+        comment = `Sir, ${event.description}. This changes the tactical picture.`;
+      }
+
+      const message: ChatMessage = {
+        id: `msg_${Date.now()}_event_${advisorId}`,
+        timestamp: Date.now(),
+        role: 'advisor',
+        from: advisorId,
+        content: comment,
+        tMinus: currentTMinus,
+      };
+      state.messages.push(message);
+
+      // Update last proactive briefing time for this advisor (V2 feature)
+      if (state.lastProactiveBriefing) {
+        state.lastProactiveBriefing[advisorId] = currentTMinus;
+      }
+    }
+  }
+}
+
+/**
  * Check if the game should auto-tick based on real time
  */
 export function shouldAutoTick(state: GameState): boolean {
-  if (state.clock.phase !== 'preImpact') {
+  // Allow auto-tick in both preImpact and postImpact phases
+  if (state.clock.phase === 'ended') {
     return false;
   }
 

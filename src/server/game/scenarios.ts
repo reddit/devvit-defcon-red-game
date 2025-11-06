@@ -1,65 +1,43 @@
 import { GameState, GameConfig, AdvisorId } from '../../shared/types/api';
-
-/**
- * Available scenarios for MVP
- */
-const SCENARIOS = {
-  rogue_dprk_slbm_misfire: {
-    id: 'rogue_dprk_slbm_misfire',
-    name: 'DPRK Accidental Launch',
-    trueAttribution: 'DPRK_accidental',
-    publicAttributionGuess: {
-      DPRK: 0.55,
-      Russia: 0.15,
-      China: 0.10,
-      Iran: 0.10,
-      CyberSpoof: 0.10,
-    },
-    initialMessage:
-      'Sir, NORAD reports a ballistic object on a suborbital trajectory. Estimated impact: Chicago. ETA varies by model.',
-  },
-  china_test_off_script: {
-    id: 'china_test_off_script',
-    name: 'Chinese Test Malfunction',
-    trueAttribution: 'China_test_malfunction',
-    publicAttributionGuess: {
-      China: 0.45,
-      Russia: 0.25,
-      DPRK: 0.15,
-      Iran: 0.10,
-      CyberSpoof: 0.05,
-    },
-    initialMessage:
-      'Mr. President, we have an unidentified ballistic object inbound to CONUS. Launch signature suggests DF-series missile. Chicago projected impact.',
-  },
-  russian_false_flag: {
-    id: 'russian_false_flag',
-    name: 'Russian False Flag Operation',
-    trueAttribution: 'Russia_false_flag',
-    publicAttributionGuess: {
-      Russia: 0.70,
-      Unknown: 0.15,
-      CyberSpoof: 0.10,
-      China: 0.05,
-    },
-    initialMessage:
-      'Mr. President, satellite tracking shows a probable ICBM launch from northern Russia. Trajectory toward Chicago. This could be deliberate.',
-  },
-};
+import { selectScenarioV2, generateLaunchCode } from './scenariosV2';
 
 /**
  * Create initial game state for a new session
  */
 export function createInitialState(sessionId: string, config: GameConfig): GameState {
-  // Select scenario
-  const scenarioId = config.scenarioId || 'rogue_dprk_slbm_misfire';
-  const scenario = SCENARIOS[scenarioId as keyof typeof SCENARIOS];
-
-  if (!scenario) {
-    throw new Error(`Unknown scenario: ${scenarioId}`);
-  }
-
+  // Select scenario using V2 system
+  const scenario = selectScenarioV2(config.scenarioId);
   const initialTimeSeconds = config.initialTimeToImpactMinutes * 60;
+
+  // Get initial attribution confidence from first timeline entry
+  const firstTimelineEntry = scenario.attributionTimeline[0];
+  const initialConfidence = firstTimelineEntry?.confidenceUpdates || {
+    DPRK: 0.3,
+    Russia: 0.4,
+    China: 0.3,
+  };
+
+  // Generate initial threat description from scenario
+  const initialMessage = `Sir, NORAD reports ballistic object inbound to Chicago. ${scenario.radarSignature}`;
+
+  // Apply scenario's foreign posture modifiers to base values
+  const baseHairTrigger = { Russia: 0.3, China: 0.25, DPRK: 0.7 };
+  const foreignPosture = {
+    Russia: {
+      nuclearAlertLevel: 'elevated',
+      hairTrigger: baseHairTrigger.Russia + (scenario.foreignPostureModifiers.Russia.hairTriggerMod || 0),
+      hotlineStatus: 'available' as const,
+    },
+    China: {
+      nuclearAlertLevel: 'elevated',
+      hairTrigger: baseHairTrigger.China + (scenario.foreignPostureModifiers.China.hairTriggerMod || 0),
+      hotlineStatus: 'available' as const,
+    },
+    DPRK: {
+      commsStatus: scenario.commsPatterns.DPRK.includes('dark') ? 'dark' : 'available',
+      hairTrigger: baseHairTrigger.DPRK + (scenario.foreignPostureModifiers.DPRK.hairTriggerMod || 0),
+    },
+  };
 
   // Create initial state
   const state: GameState = {
@@ -71,18 +49,14 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       phase: 'preImpact',
       lastTickAt: Date.now(),
     },
-    scenario: {
-      id: scenario.id,
-      trueAttribution: scenario.trueAttribution,
-      publicAttributionGuess: scenario.publicAttributionGuess,
-    },
+    scenario, // Full scenario definition (includes hidden truth)
     threatTracks: [
       {
         trackId: 'track_primary',
-        description: scenario.initialMessage,
+        description: initialMessage,
         etaToImpactSeconds: initialTimeSeconds,
-        confidenceLaunchOrigin: scenario.publicAttributionGuess,
-        warheadAssessment: 'possible_nuclear',
+        confidenceLaunchOrigin: initialConfidence,
+        warheadAssessment: scenario.warheadArmed ? 'probable_nuclear' : 'possible_nuclear',
         interceptStatus: 'none',
       },
     ],
@@ -96,22 +70,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         cabinetEvacuating: false,
       },
     },
-    foreignPosture: {
-      Russia: {
-        nuclearAlertLevel: 'elevated',
-        hairTrigger: 0.3,
-        hotlineStatus: 'available',
-      },
-      China: {
-        nuclearAlertLevel: 'elevated',
-        hairTrigger: 0.25,
-        hotlineStatus: 'available',
-      },
-      DPRK: {
-        commsStatus: 'dark',
-        hairTrigger: 0.7,
-      },
-    },
+    foreignPosture,
     domestic: {
       publicAlerted: false,
       panicLevel: 0.15,
@@ -151,11 +110,25 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         id: `msg_${Date.now()}_initial`,
         timestamp: Date.now(),
         role: 'system',
-        content: `DEFCON RED initiated. ${scenario.initialMessage}`,
+        content: `DEFCON RED initiated. ${initialMessage}`,
         tMinus: initialTimeSeconds,
       },
     ],
     eventLog: [`T-${initialTimeSeconds}s: Session started. Scenario: ${scenario.name}`],
+
+    // V2 additions
+    pendingOrders: [],
+    activeHotlines: [],
+    nuclearAuth: {
+      launchCode: generateLaunchCode(),
+      codeExpiry: initialTimeSeconds - 300, // Code changes at T-5min
+    },
+    lastProactiveBriefing: {
+      walker: Infinity,
+      baerington: Infinity,
+      brady: Infinity,
+    },
+    postImpactTimer: undefined, // Set to 120 when T-0 is reached
   };
 
   return state;
@@ -165,7 +138,9 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
  * Get list of available scenarios
  */
 export function getAvailableScenarios() {
-  return Object.values(SCENARIOS).map((s) => ({
+  // Import SCENARIOS_V2 here to avoid circular dependency
+  const { SCENARIOS_V2 } = require('./scenariosV2');
+  return Object.values(SCENARIOS_V2).map((s: any) => ({
     id: s.id,
     name: s.name,
   }));
