@@ -134,6 +134,15 @@ function buildAdvisorPrompt(
   const defcon = state.usPosture.defcon.STRATCOM;
   const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
 
+  // Get attribution data - V2 uses threatTracks, old format uses scenario.publicAttributionGuess
+  const attributionData = state.threatTracks[0]?.confidenceLaunchOrigin ||
+    (state.scenario as any).publicAttributionGuess ||
+    {};
+  const attributionCountries = Object.keys(attributionData);
+  const attributionSummary = attributionCountries.length > 0
+    ? `Unclear (${attributionCountries.join(', ')} possible)`
+    : 'Unknown';
+
   return `You are ${advisor.name}, ${advisor.role}, advising the President during a nuclear crisis.
 
 Current Situation:
@@ -141,7 +150,7 @@ Current Situation:
 - DEFCON: ${defcon}
 - Intercept status: ${interceptStatus}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
-- Attribution confidence: Unclear (${Object.keys(state.scenario.publicAttributionGuess).join(', ')} possible)
+- Attribution confidence: ${attributionSummary}
 
 Your stance: ${advisor.stance}
 
