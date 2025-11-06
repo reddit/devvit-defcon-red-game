@@ -135,7 +135,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         timestamp: Date.now() + 300,
         role: 'advisor',
         from: 'brady',
-        content: `Sir, General Brady, STRATCOM. Nuclear forces are at DEFCON ${state.usPosture.defcon.STRATCOM}. We have response options prepared. Standing by for your orders, Mr. President.`,
+        content: `Sir, General Brady, STRATCOM. Nuclear forces are at DEFCON 2. We have response options prepared. Standing by for your orders, Mr. President.`,
         tMinus: initialTimeSeconds,
       },
     ],
