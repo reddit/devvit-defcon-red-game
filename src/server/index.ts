@@ -20,7 +20,7 @@ import { createSession, loadState, saveState } from './game/state';
 import { advanceTick, shouldAutoTick } from './game/tick';
 import { applyOrder } from './game/orders';
 import { checkEarlyEnding } from './game/outcomes';
-import { generateAdvisorResponse, initGemini } from './ai/gemini';
+import { generateAdvisorResponse, generateMultiAdvisorResponse, initGemini } from './ai/gemini';
 
 const app = express();
 
@@ -195,7 +195,7 @@ router.post<unknown, SubmitOrderResponse | { error: string }, SubmitOrderRequest
 );
 
 /**
- * POST /api/game/chat - Ask an advisor a question
+ * POST /api/game/chat - Conference-call mode: all advisors can respond
  */
 router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
   '/api/game/chat',
@@ -204,10 +204,10 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       // Ensure Gemini is initialized
       await ensureGeminiInitialized();
 
-      const { sessionId, advisor, question } = req.body;
+      const { sessionId, question } = req.body;
 
-      if (!sessionId || !advisor || !question) {
-        res.status(400).json({ error: 'Session ID, advisor, and question required' });
+      if (!sessionId || !question) {
+        res.status(400).json({ error: 'Session ID and question required' });
         return;
       }
 
@@ -228,22 +228,67 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       };
       state.messages.push(playerMessage);
 
-      // Generate advisor response
-      const responseText = await generateAdvisorResponse(state, advisor, question);
+      // Generate multi-agent responses with intent detection
+      const { responses, detectedIntents } = await generateMultiAdvisorResponse(state, question);
 
-      const advisorMessage: ChatMessage = {
-        id: `msg_${Date.now()}_${advisor}`,
-        timestamp: Date.now(),
-        role: 'advisor',
-        from: advisor,
-        content: responseText,
-        tMinus: state.clock.tMinusSeconds,
-      };
-      state.messages.push(advisorMessage);
+      // Execute detected intents (orders)
+      for (const intent of detectedIntents) {
+        console.log(`Executing order: ${intent.orderType}`, intent.params);
+        const order = {
+          orderType: intent.orderType,
+          payload: intent.params,
+          timestamp: Date.now(),
+        };
+        const result = applyOrder(state, order);
+
+        // Add system message about order execution
+        if (result.success) {
+          const systemMsg: ChatMessage = {
+            id: `msg_${Date.now()}_system_order`,
+            timestamp: Date.now(),
+            role: 'system',
+            content: `[ORDER EXECUTED: ${intent.orderType}${result.message ? ' - ' + result.message : ''}]`,
+            tMinus: state.clock.tMinusSeconds,
+          };
+          state.messages.push(systemMsg);
+        }
+      }
+
+      // Add advisor responses
+      const respondingAdvisors = responses.filter((r) => r.shouldRespond && r.message);
+      for (const response of respondingAdvisors) {
+        const advisorMessage: ChatMessage = {
+          id: `msg_${Date.now()}_${response.advisorId}`,
+          timestamp: Date.now(),
+          role: 'advisor',
+          from: response.advisorId,
+          content: response.message!,
+          tMinus: state.clock.tMinusSeconds,
+        };
+        state.messages.push(advisorMessage);
+      }
+
+      // Check for early ending conditions after orders
+      if (detectedIntents.length > 0) {
+        checkEarlyEnding(state);
+      }
 
       await saveState(state);
 
-      res.json({ message: advisorMessage });
+      // Return first advisor message for backward compatibility
+      const firstResponse = state.messages.find(
+        (m) => m.role === 'advisor' && m.timestamp > playerMessage.timestamp
+      );
+
+      res.json({
+        message: firstResponse || {
+          id: `msg_${Date.now()}_system`,
+          timestamp: Date.now(),
+          role: 'system',
+          content: 'Acknowledged.',
+          tMinus: state.clock.tMinusSeconds,
+        },
+      });
     } catch (error) {
       console.error('Error handling chat:', error);
       res.status(500).json({ error: 'Failed to process chat message' });
