@@ -502,14 +502,6 @@ export function Globe3D(props: Globe3DProps) {
         </div>
       </div>
 
-      {/* Nuclear Launch Code overlay - THE BISCUIT */}
-      <div className="absolute top-4 left-4 bg-black/95 rounded px-4 py-3 border-2 border-amber-600/70 backdrop-blur-sm shadow-lg">
-        <div className="text-xs text-amber-400/90 font-mono mb-1.5 tracking-wide">NUCLEAR AUTH CODE</div>
-        <div className="text-2xl font-mono font-bold text-amber-300 seven-segment tracking-widest">
-          {props.nuclearAuth.launchCode}
-        </div>
-        <div className="text-xs text-amber-500/60 font-mono mt-1">THE BISCUIT</div>
-      </div>
 
       {/* Origin info overlay
       <div className="absolute top-4 left-4 bg-black/90 rounded px-3 py-2 border border-cyan-900/50 backdrop-blur-sm">

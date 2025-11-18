@@ -17,6 +17,7 @@ export const App = () => {
   const [gameStarted, setGameStarted] = useState(false);
   const [showDebug, setShowDebug] = useState(false);
   const [showHotline, setShowHotline] = useState(false);
+  const [mapCollapsed, setMapCollapsed] = useState(false);
 
   // Get username from Reddit context
   const username = context.userId || 'anonymous';
@@ -188,11 +189,45 @@ export const App = () => {
 
   return (
     <div className="h-screen bg-slate-950 text-white flex flex-col overflow-hidden">
+      <style>{`
+        @keyframes slideDown {
+          from {
+            transform: translateY(-20px);
+            opacity: 0;
+          }
+          to {
+            transform: translateY(0);
+            opacity: 1;
+          }
+        }
+      `}</style>
       {/* Main content - map and chat side by side */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0">
-        {/* Globe - 60% width on desktop, top on mobile */}
+        {/* Globe - 60% width on desktop, collapsible on mobile */}
         {gameState.threatTracks[0] && (
-          <div className="flex-1 md:w-3/5 p-2">
+          <div
+            className={`md:w-3/5 relative overflow-hidden transition-all duration-500 ease-in-out ${
+              mapCollapsed
+                ? 'max-h-0 opacity-0 md:max-h-full md:opacity-100 md:flex md:p-2'
+                : 'flex-1 max-h-screen opacity-100 p-2'
+            }`}
+            style={{
+              transform: mapCollapsed ? 'translateY(-20px)' : 'translateY(0)',
+              transition: 'all 0.5s ease-in-out'
+            }}
+          >
+            {/* Minimize button - visible on mobile/tablet */}
+            {!mapCollapsed && (
+              <button
+                onClick={() => setMapCollapsed(true)}
+                className="md:hidden absolute top-4 left-4 z-10 bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
+                title="Minimize map"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+            )}
             <Globe3D
               threatTrack={gameState.threatTracks[0]}
               tMinusSeconds={gameState.clock.tMinusSeconds}
@@ -205,23 +240,69 @@ export const App = () => {
           </div>
         )}
 
+        {/* Collapsed map header - shows when map is minimized */}
+        {gameState.threatTracks[0] && mapCollapsed && (
+          <div
+            className="md:hidden flex-none bg-slate-900 border-b border-slate-800 p-3 transition-all duration-500 ease-in-out"
+            style={{
+              animation: 'slideDown 0.5s ease-out',
+              opacity: mapCollapsed ? 1 : 0
+            }}
+          >
+            <div className="flex items-center gap-3">
+              {/* Expand button - positioned on left */}
+              <button
+                onClick={() => setMapCollapsed(false)}
+                className="flex-shrink-0 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded p-2 text-cyan-300 transition-all"
+                title="Show map"
+              >
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
+                </svg>
+              </button>
+
+              {/* Countdown */}
+              <div className="flex items-center gap-2">
+                <div className="text-xs text-cyan-400 font-mono">T-MINUS</div>
+                <div className="text-lg font-mono font-bold text-red-500 tabular-nums">
+                  {Math.floor(gameState.clock.tMinusSeconds / 60)}:{String(gameState.clock.tMinusSeconds % 60).padStart(2, '0')}
+                </div>
+              </div>
+
+              {/* Tracking status */}
+              <div className="flex-1 text-right">
+                <div className="text-xs font-mono font-bold text-red-500">
+                  {gameState.threatTracks[0].interceptStatus === 'none' && 'INBOUND'}
+                  {gameState.threatTracks[0].interceptStatus === 'launched' && 'INTERCEPT'}
+                  {gameState.threatTracks[0].interceptStatus === 'success' && 'NEUTRALIZED'}
+                  {gameState.threatTracks[0].interceptStatus === 'failure' && 'FAILED'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Chat - 40% width on desktop, bottom on mobile */}
         <div className="flex-1 md:w-2/5 flex flex-col min-h-0 border-t md:border-t-0 md:border-l border-slate-800">
-          {/* Chat header with buttons */}
-          <div className="flex-none bg-slate-900 border-b border-slate-800 px-4 py-2 flex items-center justify-between">
-            <div className="text-sm font-semibold text-slate-400">COMMS</div>
+          <div className="flex-1 overflow-y-auto min-h-0">
+            <ChatFeed messages={gameState.messages} />
+          </div>
+
+          {/* Action bar - Commands and Hotlines */}
+          <div className="flex-none bg-slate-900 border-t border-slate-800 px-3 py-2">
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setShowDebug(true)}
-                className="flex items-center gap-2 px-3 py-1 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
+                className="flex items-center gap-2 px-3 py-1.5 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
                 title="View all commands"
               >
+                <span>⌨️</span>
                 <span>Commands</span>
               </button>
               {gameState.activeHotlines && gameState.activeHotlines.length > 0 && (
                 <button
                   onClick={() => setShowHotline(true)}
-                  className="flex items-center gap-2 px-3 py-1 bg-red-900/40 hover:bg-red-900/60 border border-red-700 rounded text-red-300 text-sm font-semibold transition-colors"
+                  className="flex items-center gap-2 px-3 py-1.5 bg-red-900/40 hover:bg-red-900/60 border border-red-700 rounded text-red-300 text-sm font-semibold transition-colors animate-pulse"
                 >
                   <span>📞</span>
                   <span>Hotlines ({gameState.activeHotlines.length})</span>
@@ -229,9 +310,7 @@ export const App = () => {
               )}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto min-h-0">
-            <ChatFeed messages={gameState.messages} />
-          </div>
+
           <div className="flex-none">
             <ChatInput
               onSendMessage={handleSendMessage}
