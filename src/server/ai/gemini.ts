@@ -158,6 +158,8 @@ The President asks: "${question}"
 
 Respond in 1-3 sentences as ${advisor.name}. Be direct, urgent, and stay in character. Address them as "Sir" or "Mr. President". Do not make up information not in the situation briefing. Focus on your role's perspective.
 
+IMPORTANT: Do NOT repeat the time to impact - the President can already see the countdown clock. Only mention time if it's absolutely critical to your specific response.
+
 Response:`;
 }
 
@@ -180,6 +182,8 @@ Current Situation:
 
 Provide a brief (1-2 sentence) urgent update from your role's perspective. Be terse and professional. Address the President as "Sir" or "Mr. President".
 
+IMPORTANT: Do NOT announce the time to impact - the President can already see the countdown. Only mention time if absolutely critical. Focus on NEW information or status changes relevant to your role.
+
 Update:`;
 }
 
@@ -200,6 +204,11 @@ function getFallbackResponse(advisorId: AdvisorId, _question: string): string {
     walker: `Sir, I'm monitoring all tactical channels. We're tracking the inbound object with maximum precision available.`,
     baerington: `Mr. President, we need more time to verify attribution before any irreversible action. This could be a mistake.`,
     brady: `Sir, every second we wait, we lose deterrence capability. We need to show strength or face catastrophic consequences.`,
+    secdef: `Mr. President, we need to ensure continuity of government. Constitutional authority must be preserved regardless of the outcome.`,
+    park: `Sir, I'm analyzing all SIGINT and cyber intelligence for attribution. The digital signatures are still inconclusive.`,
+    counsel: `Mr. President, we must operate within the bounds of the War Powers Resolution. Any action requires proper legal justification.`,
+    fema: `Sir, we need to focus on saving civilian lives. Emergency protocols should be activated immediately for the target area.`,
+    foreign: `Mr. President, de-escalation is critical. International miscalculation could turn this into a global catastrophe.`,
   };
 
   return responses[advisorId] || 'Stand by, sir.';
@@ -210,14 +219,26 @@ function getFallbackResponse(advisorId: AdvisorId, _question: string): string {
  */
 function getFallbackBriefing(advisorId: AdvisorId, state: GameState): string {
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
+  const isCriticalTime = state.clock.tMinusSeconds < 300; // Only mention time if under 5 minutes
 
   const briefings: Record<AdvisorId, string> = {
-    walker: `Sir, T-minus ${timeRemaining} to projected impact. Threat track still inbound.`,
-    baerington: `Mr. President, ${timeRemaining} remaining. We still lack definitive attribution.`,
-    brady: `Sir, ${timeRemaining} until impact. Nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}.`,
+    walker: isCriticalTime
+      ? `Sir, T-minus ${timeRemaining}. Threat track still inbound.`
+      : `Sir, threat track remains on inbound trajectory. No change in profile.`,
+    baerington: isCriticalTime
+      ? `Mr. President, ${timeRemaining} remaining. We still lack definitive attribution.`
+      : `Mr. President, we still lack definitive attribution. More intelligence needed before any irreversible action.`,
+    brady: isCriticalTime
+      ? `Sir, ${timeRemaining} until impact. Nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}.`
+      : `Sir, nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}. Standing by for orders.`,
+    secdef: `Mr. President, continuity of government protocols are standing by and ready to execute.`,
+    park: `Sir, attribution analysis ongoing. No conclusive digital evidence from SIGINT or cyber intelligence yet.`,
+    counsel: `Mr. President, all actions must remain within constitutional and legal frameworks.`,
+    fema: `Sir, Chicago area population is ${state.domestic.publicAlerted ? 'alerted' : 'unaware'}. Emergency response teams standing by.`,
+    foreign: `Mr. President, foreign channels ${state.foreignPosture.Russia.hotlineStatus === 'contacted' ? 'are open' : 'remain available'} for de-escalation efforts.`,
   };
 
-  return briefings[advisorId] || `T-minus ${timeRemaining}.`;
+  return briefings[advisorId] || `Standing by, sir.`;
 }
 
 // ============================================================================
@@ -251,7 +272,11 @@ export async function generateMultiAdvisorResponse(
     };
   }
 
-  const advisorIds: AdvisorId[] = ['walker', 'baerington', 'brady'];
+  // Only query advisors who are currently in the meeting
+  const advisorIds: AdvisorId[] = (Object.keys(state.advisors) as AdvisorId[]).filter(
+    (id) => state.advisors[id].inMeeting && state.advisors[id].alive
+  );
+
   const recentMessages = getRecentMessages(state.messages, 10);
 
   // Detect player intent for order execution
@@ -260,7 +285,7 @@ export async function generateMultiAdvisorResponse(
   // Generate response from each advisor independently (parallel calls)
   const responsePromises = advisorIds.map(async (advisorId) => {
     const advisor = state.advisors[advisorId];
-    if (!advisor.alive) {
+    if (!advisor.alive || !advisor.inMeeting) {
       return { advisorId, shouldRespond: false };
     }
 
@@ -351,9 +376,22 @@ ${conversationHistory}
 
 President's latest message: "${playerMessage}"
 
-DECISION: Should you respond to this message?
-- Respond if: You're directly addressed, this is critical to your role, you disagree with another advisor, or you have urgent new information
-- DON'T respond if: Someone else already covered it adequately, it's not relevant to your role, or you have nothing to add
+IMPORTANT - RESPONSE DISCIPLINE:
+You are in a high-pressure conference call. Be SELECTIVE about when you speak:
+
+ONLY respond if ONE of these is true:
+1. You are DIRECTLY addressed by name or role
+2. This is CRITICALLY urgent to your specific area of expertise
+3. You STRONGLY disagree with what another advisor just said
+4. You have NEW, time-sensitive information no one else has mentioned
+
+DO NOT respond if:
+- The question is general and someone else will answer
+- Another advisor already covered your perspective
+- You would just be agreeing or adding minor details
+- This is outside your area of responsibility
+
+Most questions should get 1-2 responses, not 4+. Be disciplined.
 
 Format your response as JSON:
 {
@@ -462,16 +500,21 @@ async function detectPlayerIntent(
         },
         {
           name: 'launch_retaliation',
-          description: 'Authorize nuclear retaliation strike',
+          description: 'Authorize nuclear retaliation strike (CRITICAL: Requires authentication code)',
           parameters: {
             type: 'object',
             properties: {
               target: {
                 type: 'string',
-                description: 'Target country for retaliation',
+                enum: ['Russia', 'China', 'DPRK', 'Iran'],
+                description: 'Target country for nuclear retaliation',
+              },
+              authCode: {
+                type: 'string',
+                description: 'Nuclear launch authentication code from the biscuit',
               },
             },
-            required: ['target'],
+            required: ['target', 'authCode'],
           },
         },
         {
@@ -511,11 +554,51 @@ async function detectPlayerIntent(
             required: ['city'],
           },
         },
+        {
+          name: 'conventional_strike',
+          description: 'Authorize conventional military strike (non-nuclear)',
+          parameters: {
+            type: 'object',
+            properties: {
+              target: {
+                type: 'string',
+                enum: ['Russia', 'China', 'DPRK', 'Iran'],
+                description: 'Target country for conventional strike',
+              },
+            },
+            required: ['target'],
+          },
+        },
+        {
+          name: 'deploy_thaad',
+          description: 'Deploy THAAD missile defense system',
+          parameters: {
+            type: 'object',
+            properties: {
+              location: {
+                type: 'string',
+                description: 'Deployment location',
+              },
+            },
+            required: ['location'],
+          },
+        },
+        {
+          name: 'authorize_continuity',
+          description: 'Activate Continuity of Government protocols',
+        },
+        {
+          name: 'consult_cabinet',
+          description: 'Convene emergency Cabinet meeting',
+        },
       ],
     },
   ];
 
   try {
+    console.log('Calling Gemini for intent detection...');
+    console.log('Endpoint:', endpoint);
+
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -538,12 +621,20 @@ async function detectPlayerIntent(
       }),
     });
 
+    console.log('Gemini response status:', response.status);
+
     if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Gemini API error:', response.status, errorText);
       return [];
     }
 
     const data = (await response.json()) as any;
     const functionCalls = data.candidates?.[0]?.content?.parts?.filter((p: any) => p.functionCall) || [];
+
+    console.log('=== INTENT DETECTION ===');
+    console.log('Player message:', message);
+    console.log('Function calls detected:', JSON.stringify(functionCalls, null, 2));
 
     return functionCalls.map((fc: any) => ({
       orderType: convertFunctionToOrderType(fc.functionCall.name),
@@ -552,6 +643,7 @@ async function detectPlayerIntent(
     }));
   } catch (error) {
     console.error('Error detecting intent:', error);
+    // Return empty array to allow game to continue without intent detection
     return [];
   }
 }
@@ -567,6 +659,10 @@ function convertFunctionToOrderType(functionName: string): OrderType {
     set_defcon: 'SET_DEFCON',
     warn_public: 'WARN_PUBLIC',
     evacuate_city: 'EVACUATE_CITY',
+    conventional_strike: 'CONVENTIONAL_STRIKE',
+    deploy_thaad: 'DEPLOY_THAAD',
+    authorize_continuity: 'AUTHORIZE_CONTINUITY',
+    consult_cabinet: 'CONSULT_CABINET',
   };
   return mapping[functionName] || 'REQUEST_INTEL';
 }
@@ -587,11 +683,14 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
 
   const responses: AdvisorResponse[] = [];
 
-  // Walker responds to tactical questions
+  // Walker responds to tactical/tracking questions (if in meeting)
   if (
-    lowerMessage.includes('track') ||
-    lowerMessage.includes('intercept') ||
-    lowerMessage.includes('status')
+    state.advisors.walker.inMeeting &&
+    (lowerMessage.includes('track') ||
+      lowerMessage.includes('intercept') ||
+      lowerMessage.includes('status') ||
+      lowerMessage.includes('radar') ||
+      lowerMessage.includes('missile'))
   ) {
     responses.push({
       advisorId: 'walker',
@@ -600,11 +699,14 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
     });
   }
 
-  // Brady responds to military/retaliation questions
+  // Brady responds to military/retaliation questions (if in meeting)
   if (
-    lowerMessage.includes('strike') ||
-    lowerMessage.includes('retaliate') ||
-    lowerMessage.includes('launch')
+    state.advisors.brady.inMeeting &&
+    (lowerMessage.includes('strike') ||
+      lowerMessage.includes('retaliate') ||
+      lowerMessage.includes('launch') ||
+      lowerMessage.includes('nuclear') ||
+      lowerMessage.includes('stratcom'))
   ) {
     responses.push({
       advisorId: 'brady',
@@ -613,17 +715,102 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
     });
   }
 
-  // Baerington responds to diplomatic questions
+  // Baerington responds to diplomatic questions (if in meeting)
   if (
-    lowerMessage.includes('china') ||
-    lowerMessage.includes('russia') ||
-    lowerMessage.includes('hotline') ||
-    lowerMessage.includes('diplomatic')
+    state.advisors.baerington.inMeeting &&
+    (lowerMessage.includes('china') ||
+      lowerMessage.includes('russia') ||
+      lowerMessage.includes('hotline') ||
+      lowerMessage.includes('diplomatic') ||
+      lowerMessage.includes('dprk') ||
+      lowerMessage.includes('korea'))
   ) {
     responses.push({
       advisorId: 'baerington',
       shouldRespond: true,
       message: `Mr. President, I can open the secure hotline immediately. We need to verify before any irreversible action.`,
+    });
+  }
+
+  // SecDef responds to continuity/government questions (if in meeting)
+  if (
+    state.advisors.secdef.inMeeting &&
+    (lowerMessage.includes('continuity') ||
+      lowerMessage.includes('succession') ||
+      lowerMessage.includes('evacuate') ||
+      lowerMessage.includes('government') ||
+      lowerMessage.includes('cabinet'))
+  ) {
+    responses.push({
+      advisorId: 'secdef',
+      shouldRespond: true,
+      message: `Mr. President, continuity of government protocols are ready. We can execute COG procedures immediately if needed.`,
+    });
+  }
+
+  // Park responds to attribution/intelligence questions (only if in meeting)
+  if (
+    state.advisors.park.inMeeting &&
+    (lowerMessage.includes('attribution') ||
+      lowerMessage.includes('who') ||
+      lowerMessage.includes('intel') ||
+      lowerMessage.includes('cyber') ||
+      lowerMessage.includes('evidence') ||
+      lowerMessage.includes('data'))
+  ) {
+    responses.push({
+      advisorId: 'park',
+      shouldRespond: true,
+      message: `Sir, attribution confidence remains uncertain. SIGINT and cyber forensics are ongoing. I'll brief you the moment we have conclusive data.`,
+    });
+  }
+
+  // Counsel responds to legal/authority questions (only if in meeting)
+  if (
+    state.advisors.counsel.inMeeting &&
+    (lowerMessage.includes('legal') ||
+      lowerMessage.includes('authority') ||
+      lowerMessage.includes('constitutional') ||
+      lowerMessage.includes('law') ||
+      lowerMessage.includes('authorization'))
+  ) {
+    responses.push({
+      advisorId: 'counsel',
+      shouldRespond: true,
+      message: `Mr. President, you have full constitutional authority as Commander in Chief. However, I advise documenting the legal basis for any action.`,
+    });
+  }
+
+  // FEMA responds to civilian/evacuation questions (only if in meeting)
+  if (
+    state.advisors.fema.inMeeting &&
+    (lowerMessage.includes('civilian') ||
+      lowerMessage.includes('evacuation') ||
+      lowerMessage.includes('chicago') ||
+      lowerMessage.includes('people') ||
+      lowerMessage.includes('alert') ||
+      lowerMessage.includes('fema'))
+  ) {
+    responses.push({
+      advisorId: 'fema',
+      shouldRespond: true,
+      message: `Sir, FEMA is ready to execute mass evacuation and emergency alert protocols. We need authorization immediately to save lives.`,
+    });
+  }
+
+  // Foreign contact responds to de-escalation/communication questions (only if in meeting)
+  if (
+    state.advisors.foreign.inMeeting &&
+    (lowerMessage.includes('de-escalat') ||
+      lowerMessage.includes('communicate') ||
+      lowerMessage.includes('talk') ||
+      lowerMessage.includes('contact') ||
+      lowerMessage.includes('foreign'))
+  ) {
+    responses.push({
+      advisorId: 'foreign',
+      shouldRespond: true,
+      message: `Mr. President, I strongly urge opening communication channels. Miscalculation at this stage could trigger global nuclear war.`,
     });
   }
 

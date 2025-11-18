@@ -7,6 +7,7 @@ export const createPost = async () => {
   }
 
   return await reddit.submitCustomPost({
+    entry: 'default', // Use config screen as initial entrypoint
     splash: {
       // Splash Screen Configuration
       appDisplayName: 'DEFCON RED',

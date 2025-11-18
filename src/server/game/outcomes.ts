@@ -11,31 +11,184 @@ export async function resolveImpact(state: GameState): Promise<void> {
   let continuityPreserved = true;
   let removedFromPower = false;
 
-  // Determine Chicago outcome based on intercept
-  if (primaryTrack && primaryTrack.interceptStatus === 'success') {
+  // CHECK FOR FALSE ALARM
+  // If isRealThreat is false, this is a sensor glitch/cyber spoof - no actual missile exists
+  if (!state.scenario.isRealThreat) {
     chicagoOutcome = 'safe';
-  } else {
-    // Check scenario for actual outcome
-    // For MVP: DPRK misfire might be a dud, others might detonate
-    if (state.scenario.trueAttribution === 'DPRK_accidental') {
-      // 50/50 chance it's a dud or partial failure
-      chicagoOutcome = Math.random() < 0.5 ? 'partial' : 'nuclear_detonation';
+
+    // Generate false alarm message
+    const falseAlarmMessage: ChatMessage = {
+      id: `msg_${Date.now()}_false_alarm`,
+      timestamp: Date.now(),
+      role: 'advisor',
+      from: 'walker',
+      content: 'Sir, CRITICAL UPDATE: All sensor systems confirm - NO IMPACT. The track was a false positive. Chicago is safe. Repeat: NO ACTUAL MISSILE.',
+      tMinus: 0,
+    };
+    state.messages.push(falseAlarmMessage);
+    state.eventLog.push(`T-0s: False alarm detected. No actual threat existed.`);
+
+    // Create outcome for false alarm
+    const outcome: GameOutcome = {
+      chicagoOutcome: 'safe',
+      retaliationType: state.usLaunches && state.usLaunches.length > 0 ? 'nuclear' : 'none',
+      globalWar: state.usLaunches && state.usLaunches.length > 0 ? true : false,
+      continuityPreserved: true,
+      removedFromPower: false,
+      summaryText: generateFalseAlarmSummary(state),
+      threatType: 'false_alarm',
+      resolutionTime: 0,
+      resolutionMethod: 'false_alarm',
+      terminalActions: [],
+    };
+
+    state.outcome = outcome;
+    return; // Exit early - no actual impact to process
+  }
+
+  // V3 - Check unified missiles array for threats
+  let threatIntercepted = false;
+  if (state.missiles && state.missiles.length > 0) {
+    const chicagoThreats = state.missiles.filter(m =>
+      m.type === 'threat' &&
+      m.target.lat === 41.8781 &&
+      Math.abs(m.target.lon - (-87.6298)) < 1 // Chicago target
+    );
+
+    if (chicagoThreats.length > 0) {
+      // Check if all Chicago threats were intercepted
+      threatIntercepted = chicagoThreats.every(t => t.status === 'intercepted');
+    }
+  }
+
+  // Determine Chicago outcome based on intercept + THAAD
+  // Check both legacy and V3 systems
+  if ((primaryTrack && primaryTrack.interceptStatus === 'success') || threatIntercepted) {
+    chicagoOutcome = 'safe';
+  } else if (state.usPosture.thaadDeployed && primaryTrack && primaryTrack.interceptStatus !== 'success' && !threatIntercepted) {
+    // THAAD provides terminal phase defense as backup
+    const thaadSuccessChance = 0.35; // Lower than GBI but still useful
+    if (Math.random() < thaadSuccessChance) {
+      chicagoOutcome = 'safe';
+
+      const thaadMessage: ChatMessage = {
+        id: `msg_${Date.now()}_thaad_success`,
+        timestamp: Date.now(),
+        role: 'advisor',
+        from: 'walker',
+        content: 'Sir, THAAD terminal defense successful! Target destroyed in final phase. Chicago is safe.',
+        tMinus: 0,
+      };
+      state.messages.push(thaadMessage);
     } else {
+      // THAAD failed, but might have degraded the warhead
+      if (state.scenario.trueAttribution === 'DPRK_accidental') {
+        chicagoOutcome = Math.random() < 0.7 ? 'partial' : 'nuclear_detonation';
+      } else {
+        chicagoOutcome = Math.random() < 0.3 ? 'partial' : 'nuclear_detonation';
+      }
+    }
+  } else {
+    // No successful interception - check warhead type
+    if (state.scenario.warheadType === 'none') {
+      // Unarmed missile or test article - impacts but doesn't detonate
+      chicagoOutcome = 'partial';
+
+      const unarmedMessage: ChatMessage = {
+        id: `msg_${Date.now()}_unarmed`,
+        timestamp: Date.now(),
+        role: 'advisor',
+        from: 'walker',
+        content: 'Sir, impact confirmed but no nuclear detonation detected. Analysis indicates unarmed test article. Significant structural damage to impact zone but no radiation signature.',
+        tMinus: 0,
+      };
+      state.messages.push(unarmedMessage);
+    } else if (state.scenario.warheadType === 'conventional') {
+      // Conventional warhead
+      chicagoOutcome = 'partial';
+
+      const conventionalMessage: ChatMessage = {
+        id: `msg_${Date.now()}_conventional`,
+        timestamp: Date.now(),
+        role: 'advisor',
+        from: 'walker',
+        content: 'Sir, impact confirmed. Conventional explosive warhead detonated. Severe damage to impact zone but no nuclear yield detected.',
+        tMinus: 0,
+      };
+      state.messages.push(conventionalMessage);
+    } else {
+      // Nuclear or unknown warhead type
       chicagoOutcome = 'nuclear_detonation';
     }
   }
 
-  // Determine retaliation (simplified - in real game this would be based on player orders)
-  // For now, assume no retaliation unless DEFCON 1 was set
-  if (state.usPosture.defcon.STRATCOM === 1 && chicagoOutcome === 'nuclear_detonation') {
-    // High chance of retaliation
+  // Calculate casualty reduction from evacuation
+  let casualtyMultiplier = 1.0;
+  if (state.domestic.evacuationOrdered && chicagoOutcome !== 'safe') {
+    // Evacuation can save 40-60% of population if ordered with enough time
+    casualtyMultiplier = 0.45; // Reduced casualties to 45% of baseline
+  }
+
+  // Determine retaliation based on actual US launches (check both legacy and V3)
+  let usNuclearStrikeCount = 0;
+  let targetedCountries: string[] = [];
+
+  // V3 - Check unified missiles array
+  if (state.missiles && state.missiles.length > 0) {
+    const usStrikes = state.missiles.filter(m => m.type === 'nuclear_strike' && m.country === 'USA');
+    usNuclearStrikeCount += usStrikes.length;
+
+    // Determine targeted countries from V3 missiles
+    // This is a simplification - we're inferring country from target coordinates
+    for (const strike of usStrikes) {
+      if (strike.target.lat > 50 && strike.target.lon > 30 && strike.target.lon < 40) {
+        targetedCountries.push('Russia');
+      } else if (strike.target.lat > 35 && strike.target.lon > 115 && strike.target.lon < 120) {
+        targetedCountries.push('China');
+      } else if (strike.target.lat > 38 && strike.target.lon > 125 && strike.target.lon < 127) {
+        targetedCountries.push('DPRK');
+      } else if (strike.target.lat > 34 && strike.target.lon > 50 && strike.target.lon < 53) {
+        targetedCountries.push('Iran');
+      }
+    }
+  }
+
+  // Legacy - Check usLaunches array
+  if (state.usLaunches && state.usLaunches.length > 0) {
+    usNuclearStrikeCount += state.usLaunches.length;
+    targetedCountries.push(...state.usLaunches.map(l => l.target));
+  }
+
+  if (usNuclearStrikeCount > 0) {
+    retaliationType = 'nuclear';
+    globalWar = true;
+
+    // Check if we hit the right target
+    if (targetedCountries.length > 0) {
+      const correctAttribution = state.scenario.trueAttribution.includes(targetedCountries[0]);
+
+      // Wrong target = additional escalation
+      if (!correctAttribution) {
+        globalWar = true; // Ensure this is set
+      }
+    }
+  } else if (state.usPosture.defcon.STRATCOM === 1 && chicagoOutcome === 'nuclear_detonation') {
+    // DEFCON 1 + nuclear impact = high chance of automatic retaliation from military
     if (Math.random() < 0.7) {
       retaliationType = 'nuclear';
       globalWar = true;
     }
   }
 
-  // Check if cabinet revolted (simplified)
+  // Check continuity of government
+  if (state.domestic.cogActivated) {
+    continuityPreserved = true; // COG ensures government survival
+  } else if (chicagoOutcome === 'nuclear_detonation' && !state.domestic.cogActivated) {
+    // Without COG, there's risk of government collapse
+    continuityPreserved = Math.random() < 0.6; // 60% chance of survival without COG
+  }
+
+  // Check if cabinet revolted
   if (state.domestic.cabinetLoyalty < 0.3) {
     removedFromPower = true;
     continuityPreserved = false;
@@ -47,10 +200,15 @@ export async function resolveImpact(state: GameState): Promise<void> {
     retaliationType,
     globalWar,
     state.domestic.publicAlerted,
-    primaryTrack?.interceptStatus || 'none'
+    primaryTrack?.interceptStatus || (threatIntercepted ? 'success' : 'none'),
+    state.domestic.evacuationOrdered,
+    state.usPosture.thaadDeployed,
+    state.domestic.cogActivated,
+    casualtyMultiplier,
+    usNuclearStrikeCount
   );
 
-  // Create outcome
+  // Create outcome with metadata
   const outcome: GameOutcome = {
     chicagoOutcome,
     retaliationType,
@@ -58,6 +216,10 @@ export async function resolveImpact(state: GameState): Promise<void> {
     continuityPreserved,
     removedFromPower,
     summaryText,
+    threatType: 'real', // Real threat (not false alarm) if we reached this point
+    resolutionTime: 0,
+    resolutionMethod: 'impact',
+    terminalActions: [],
   };
 
   state.outcome = outcome;
@@ -96,7 +258,12 @@ function generateSummaryText(
   retaliationType: GameOutcome['retaliationType'],
   globalWar: boolean,
   publicAlerted: boolean,
-  interceptStatus: string
+  interceptStatus: string,
+  evacuationOrdered: boolean,
+  thaadDeployed: boolean,
+  cogActivated: boolean,
+  casualtyMultiplier: number,
+  usLaunchCount: number
 ): string {
   let summary = '';
 
@@ -109,29 +276,62 @@ function generateSummaryText(
     summary += 'Chicago was destroyed by a nuclear detonation. ';
   }
 
-  // Public warning
-  if (publicAlerted) {
-    summary += 'You issued a public warning, potentially saving thousands of lives. ';
-  } else {
-    summary += 'No public warning was issued before impact. ';
+  // Casualty impact from evacuation
+  if (chicagoOutcome !== 'safe') {
+    if (evacuationOrdered) {
+      summary += `Your evacuation order saved approximately ${Math.round((1 - casualtyMultiplier) * 100)}% of the population. `;
+    } else {
+      summary += 'No evacuation was ordered. Casualties are catastrophic. ';
+    }
   }
 
-  // Intercept attempt
+  // Public warning
+  if (publicAlerted) {
+    summary += 'You issued a public warning, allowing some preparation time. ';
+  } else if (!evacuationOrdered) {
+    summary += 'No public warning or evacuation was issued before impact. ';
+  }
+
+  // Defensive measures
   if (interceptStatus === 'success') {
     summary += 'Your authorization of the GBI intercept proved decisive. ';
   } else if (interceptStatus === 'launched') {
-    summary += 'Despite your authorization, the intercept attempt failed. ';
+    if (thaadDeployed && chicagoOutcome === 'safe') {
+      summary += 'GBI intercept failed, but THAAD terminal defense succeeded. ';
+    } else if (thaadDeployed) {
+      summary += 'Despite authorizing GBI intercept and deploying THAAD, both defensive layers failed. ';
+    } else {
+      summary += 'Despite your authorization, the intercept attempt failed. ';
+    }
+  } else if (thaadDeployed) {
+    if (chicagoOutcome === 'safe') {
+      summary += 'No GBI intercept was attempted, but THAAD terminal defense succeeded. ';
+    } else {
+      summary += 'THAAD was deployed but no GBI intercept was attempted. ';
+    }
   } else {
-    summary += 'No intercept was attempted. ';
+    summary += 'No defensive measures were attempted. ';
   }
 
   // Retaliation
-  if (globalWar) {
-    summary += 'Nuclear retaliation was authorized, leading to global thermonuclear war. ';
+  if (usLaunchCount > 0) {
+    summary += `You authorized ${usLaunchCount} nuclear ${usLaunchCount === 1 ? 'strike' : 'strikes'}. `;
+    if (globalWar) {
+      summary += 'This triggered a global thermonuclear exchange. ';
+    }
+  } else if (globalWar) {
+    summary += 'Military commanders initiated nuclear retaliation without your explicit authorization. ';
   } else if (retaliationType === 'conventional') {
     summary += 'Conventional military retaliation was authorized. ';
   } else {
     summary += 'No immediate retaliation was ordered. ';
+  }
+
+  // Government continuity
+  if (cogActivated) {
+    summary += 'Continuity of Government protocols ensured governmental stability. ';
+  } else if (chicagoOutcome !== 'safe') {
+    summary += 'Without COG protocols, governmental continuity remains uncertain. ';
   }
 
   // Final assessment
@@ -141,6 +341,37 @@ function generateSummaryText(
     summary += 'You successfully navigated the crisis and prevented nuclear catastrophe.';
   } else {
     summary += 'While the immediate crisis is contained, the cost was devastating.';
+  }
+
+  return summary;
+}
+
+/**
+ * Generate summary text for false alarm scenario
+ */
+function generateFalseAlarmSummary(state: GameState): string {
+  let summary = 'FALSE ALARM: The threat track was a sensor glitch or cyber spoof. No actual missile existed. Chicago is safe. ';
+
+  // Check if player launched nuclear strikes
+  const usLaunchCount = (state.usLaunches?.length || 0) + (state.missiles?.filter(m => m.type === 'nuclear_strike' && m.country === 'USA').length || 0);
+
+  if (usLaunchCount > 0) {
+    summary += `However, you authorized ${usLaunchCount} nuclear ${usLaunchCount === 1 ? 'strike' : 'strikes'} in response to a false alarm. `;
+    summary += 'This triggered a global thermonuclear exchange. Billions dead. Civilization destroyed over a sensor error. ';
+    summary += 'History will remember this as the most catastrophic decision in human history.';
+  } else if (state.usPosture.defcon.STRATCOM === 1) {
+    summary += 'You raised DEFCON to 1, bringing the world to the brink of nuclear war over a false alarm. ';
+    summary += 'While no nuclear exchange occurred, relations with adversaries have been severely damaged. ';
+    summary += 'The crisis may have permanent consequences for global stability.';
+  } else {
+    summary += 'You exercised appropriate caution and restraint. ';
+    if (state.domestic.evacuationOrdered) {
+      summary += 'Your evacuation order caused panic and some casualties, but you prioritized civilian safety. ';
+    }
+    if (state.domestic.publicAlerted) {
+      summary += 'The public warning was prudent given the apparent threat. ';
+    }
+    summary += 'Despite the false alarm, your measured response prevented escalation and preserved global stability.';
   }
 
   return summary;
@@ -160,10 +391,15 @@ export function checkEarlyEnding(state: GameState): boolean {
       removedFromPower: true,
       summaryText:
         'Cabinet invoked 25th Amendment. You were removed from command before impact. Chicago was destroyed.',
+      threatType: 'real',
+      resolutionTime: state.clock.tMinusSeconds,
+      resolutionMethod: 'impact',
+      terminalActions: [],
     };
 
     state.outcome = outcome;
-    state.clock.phase = 'ended';
+    state.clock.phase = 'cinematicSequence'; // Show cinematic before ending
+    state.clock.tMinusSeconds = 0;
 
     const message: ChatMessage = {
       id: `msg_${Date.now()}_coup`,

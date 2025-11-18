@@ -14,6 +14,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'DPRK',
     intentionalAttack: false,
     warheadArmed: false,
+    isRealThreat: true, // Real missile, just unarmed
+    warheadType: 'none', // Test missile, no warhead
 
     radarSignature: 'Late boost-phase detection; fractional orbital profile',
     commsPatterns: {
@@ -31,24 +33,22 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 1140,
         confidenceUpdates: { DPRK: 0.25, Russia: 0.45, China: 0.3 },
-        intelBrief: 'Sir, initial DSP satellite data shows late boost phase. Trajectory ambiguous.',
+        intelBrief: 'DSP satellite data: Late boost phase detected. Trajectory analysis in progress.',
       },
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.35, Russia: 0.4, China: 0.25 },
-        intelBrief:
-          'Mr. President, NSA signals intelligence detecting DPRK submarine activity northwest Pacific.',
+        intelBrief: 'NSA SIGINT: Submarine activity detected northwest Pacific.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.55, Russia: 0.25, China: 0.2 },
-        intelBrief:
-          'Sir, NRO confirms launch point consistent with DPRK SLBM position. Fractional orbital profile suggests possible test article.',
+        intelBrief: 'NRO: Launch point triangulated. Fractional orbital profile confirmed.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.75, Russia: 0.15, China: 0.1 },
-        intelBrief: 'Mr. President, 75% confidence DPRK. Telemetry suggests unarmed test gone wrong.',
+        intelBrief: 'Updated telemetry analysis complete. Confidence levels revised.',
       },
     ],
 
@@ -69,6 +69,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'Russia',
     intentionalAttack: true,
     warheadArmed: true,
+    isRealThreat: true, // Real armed missile
+    warheadType: 'nuclear', // Armed nuclear warhead
 
     radarSignature: 'Standard ICBM boost and midcourse profile',
     commsPatterns: {
@@ -86,24 +88,22 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 1140,
         confidenceUpdates: { DPRK: 0.3, Russia: 0.4, China: 0.3 },
-        intelBrief: 'Sir, DSP shows standard ICBM profile. Could be any major power.',
+        intelBrief: 'DSP: Standard ICBM boost profile detected.',
       },
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.45, Russia: 0.35, China: 0.2 },
-        intelBrief: 'Mr. President, trajectory suggests northern launch. DPRK or Russian origin likely.',
+        intelBrief: 'Trajectory analysis: Northern launch origin indicated.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.6, Russia: 0.25, China: 0.15 },
-        intelBrief:
-          'Sir, triangulation suggests Korean peninsula. However Russian hotline denials are... unusually urgent.',
+        intelBrief: 'Triangulation complete. Russian hotline communications show unusual urgency.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.4, Russia: 0.5, China: 0.1 },
-        intelBrief:
-          'Mr. President, Cyber Command detecting anomalies. This may be Russian false flag. Confidence shifting.',
+        intelBrief: 'Cyber Command: Network anomalies detected. Confidence assessment revised.',
       },
     ],
 
@@ -128,6 +128,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'China',
     intentionalAttack: false,
     warheadArmed: false,
+    isRealThreat: true, // Real missile, just unarmed test article
+    warheadType: 'none', // Test article, no warhead
 
     radarSignature: 'Hypersonic profile - ambiguous test article vs warhead',
     commsPatterns: {
@@ -145,23 +147,22 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 1140,
         confidenceUpdates: { DPRK: 0.2, Russia: 0.3, China: 0.5 },
-        intelBrief: 'Sir, hypersonic profile detected. Likely Chinese test program.',
+        intelBrief: 'Hypersonic flight profile detected.',
       },
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.15, Russia: 0.25, China: 0.6 },
-        intelBrief:
-          'Mr. President, Chinese hotline indicates accidental trajectory deviation from test launch.',
+        intelBrief: 'Chinese hotline active. Urgent communications regarding test operations.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.1, Russia: 0.2, China: 0.7 },
-        intelBrief: 'Sir, 70% confidence Chinese origin. Telemetry suggests unarmed test article.',
+        intelBrief: 'Telemetry analysis in progress. Multiple data sources correlated.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.05, Russia: 0.15, China: 0.8 },
-        intelBrief: 'Mr. President, high confidence Chinese test failure. Beijing in full panic mode.',
+        intelBrief: 'Beijing diplomatic channels showing elevated activity levels.',
       },
     ],
 
@@ -186,6 +187,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'Iran',
     intentionalAttack: true,
     warheadArmed: true,
+    isRealThreat: true, // Real armed missile
+    warheadType: 'nuclear', // Armed nuclear warhead
 
     radarSignature: 'Lofted IRBM/ICBM trajectory',
     commsPatterns: {
@@ -203,22 +206,22 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 1140,
         confidenceUpdates: { DPRK: 0.3, Russia: 0.35, China: 0.2, Iran: 0.15 },
-        intelBrief: 'Sir, lofted trajectory. Origin uncertain, possible proxy launch.',
+        intelBrief: 'Lofted trajectory profile. Launch origin under analysis.',
       },
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.25, Russia: 0.3, China: 0.15, Iran: 0.3 },
-        intelBrief: 'Mr. President, NSA chatter suggests Iranian involvement. Confidence increasing.',
+        intelBrief: 'NSA SIGINT: Elevated communications activity in multiple regions.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.2, Russia: 0.25, China: 0.1, Iran: 0.45 },
-        intelBrief: 'Sir, launch profile consistent with modified Iranian ICBM. May be one-use device.',
+        intelBrief: 'Launch profile characteristics analyzed. Non-standard configuration detected.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.1, Russia: 0.2, China: 0.05, Iran: 0.65 },
-        intelBrief: 'Mr. President, high confidence Iranian origin. Russia and China protecting Iran.',
+        intelBrief: 'Diplomatic traffic analysis complete. Russian and Chinese channels active.',
       },
     ],
 
@@ -243,6 +246,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'None',
     intentionalAttack: false,
     warheadArmed: false,
+    isRealThreat: false, // No actual missile - sensor glitch/spoof
+    warheadType: 'none', // False alarm
 
     radarSignature: 'Synthetic midcourse track with no boost-phase match',
     commsPatterns: {
@@ -260,24 +265,22 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 1140,
         confidenceUpdates: { DPRK: 0.25, Russia: 0.4, China: 0.35 },
-        intelBrief: 'Sir, we have a track. Origin uncertain.',
+        intelBrief: 'Track detected. Origin analysis in progress.',
       },
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.2, Russia: 0.45, China: 0.35 },
-        intelBrief: 'Mr. President, something is wrong. Midcourse track exists but no boost-phase detection.',
+        intelBrief: 'Anomaly detected: Midcourse track present without boost-phase detection.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.15, Russia: 0.3, China: 0.25, Unknown: 0.3 },
-        intelBrief:
-          'Sir, Cyber Command reports possible intrusion in early warning network. This track may be fabricated.',
+        intelBrief: 'Cyber Command: Investigating potential network intrusion. Early warning systems under review.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.05, Russia: 0.1, China: 0.1, Unknown: 0.75 },
-        intelBrief:
-          'Mr. President, high confidence cyber spoof. No actual missile may exist. Recommend IMMEDIATE stand-down.',
+        intelBrief: 'Multiple system anomalies detected. Data integrity assessment in progress.',
       },
     ],
 
@@ -302,6 +305,8 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     trueAttribution: 'USA',
     intentionalAttack: false,
     warheadArmed: true,
+    isRealThreat: false, // System glitch - no actual inbound threat
+    warheadType: 'none', // False alarm (though US test missile may have launched)
 
     radarSignature: 'Internally inconsistent data with US system fingerprints',
     commsPatterns: {
@@ -324,18 +329,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
       {
         atTMinus: 900,
         confidenceUpdates: { DPRK: 0.2, Russia: 0.45, China: 0.35 },
-        intelBrief: 'Mr. President, telemetry is... unusual. I need more time to analyze.',
+        intelBrief: 'Telemetry analysis in progress. Additional time required for correlation.',
       },
       {
         atTMinus: 600,
         confidenceUpdates: { DPRK: 0.1, Russia: 0.3, China: 0.2, Unknown: 0.4 },
-        intelBrief: "Sir, this data doesn't make sense. Some signatures consistent with our own systems.",
+        intelBrief: 'Data correlation in progress. Multiple sensor readings under review.',
       },
       {
         atTMinus: 300,
         confidenceUpdates: { DPRK: 0.05, Russia: 0.1, China: 0.05, USA: 0.8 },
-        intelBrief:
-          'Mr. President... I must report this appears to be one of OURS. Possible insider event or catastrophic malfunction.',
+        intelBrief: 'System analysis complete. Confidence assessment updated.',
       },
     ],
 

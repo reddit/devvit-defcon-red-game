@@ -5,8 +5,13 @@
     "dir": "dist/client",
     "entrypoints": {
       "default": {
-        "entry": "index.html",
+        "entry": "config.html",
+        "height": "regular",
         "inline": true
+      },
+      "game": {
+        "entry": "game.html",
+        "height": "tall"
       }
     }
   },
@@ -16,9 +21,6 @@
   },
   "media": {
     "dir": "assets"
-  },
-  "http": {
-    "domains": ["generativelanguage.googleapis.com"]
   },
   "settings": {
     "global": {

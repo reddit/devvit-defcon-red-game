@@ -2,12 +2,33 @@ import { useRef, useMemo } from 'react';
 import { Canvas, useFrame, useLoader } from '@react-three/fiber';
 import { OrbitControls, Sphere, Line } from '@react-three/drei';
 import * as THREE from 'three';
-import { ThreatTrack } from '../../shared/types/api';
+import { ThreatTrack, NuclearAuthentication, Missile } from '../../shared/types/api';
+
+interface USLaunch {
+  id: string;
+  target: string;
+  launchedAt: number;
+  launchedAtTMinus: number;
+  timeToImpact: number;
+}
+
+interface InterceptLaunch {
+  id: string;
+  launchedAt: number;
+  launchedAtTMinus: number;
+  timeToImpact: number;
+  status: 'inFlight' | 'success' | 'failure';
+  threatTrackId: string;
+}
 
 interface Globe3DProps {
   threatTrack: ThreatTrack;
   tMinusSeconds: number;
   initialTimeSeconds: number;
+  nuclearAuth: NuclearAuthentication;
+  usLaunches?: USLaunch[];
+  interceptLaunches?: InterceptLaunch[];
+  missiles?: Missile[]; // V3 unified missile tracking
 }
 
 // Convert lat/lon to 3D coordinates on a sphere
@@ -55,7 +76,7 @@ function MissileMarker({ position, color, label }: { position: THREE.Vector3; co
   );
 }
 
-function GlobeContent({ threatTrack, tMinusSeconds, initialTimeSeconds }: Globe3DProps) {
+function GlobeContent({ threatTrack, tMinusSeconds, initialTimeSeconds, nuclearAuth, usLaunches, interceptLaunches, missiles }: Globe3DProps) {
   const globeRef = useRef<THREE.Mesh>(null);
 
   // Load Earth texture
@@ -120,43 +141,309 @@ function GlobeContent({ threatTrack, tMinusSeconds, initialTimeSeconds }: Globe3
         />
       </Sphere>
 
-      {/* Trajectory arc - brighter and more visible */}
-      <Line
-        points={arcPoints}
-        color="#ff0000"
-        lineWidth={2.5}
-      />
+      {/* OLD TRAJECTORY SYSTEM - DISABLED (V3 unified system used instead) */}
 
-      {/* Origin marker - larger and more visible */}
-      <group position={originPos}>
-        <Sphere args={[0.08, 16, 16]}>
-          <meshBasicMaterial color="#ffaa00" />
-        </Sphere>
-        {/* Pulsing ring around origin */}
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.12, 0.15, 32]} />
-          <meshBasicMaterial color="#ffaa00" transparent opacity={0.4} />
-        </mesh>
-      </group>
+      {/* US Nuclear Launches - GREEN trajectories */}
+      {usLaunches?.map((launch) => {
+        const targetLocations: Record<string, { lat: number; lon: number }> = {
+          Russia: { lat: 55.8, lon: 37.6 },
+          China: { lat: 39.9, lon: 116.4 },
+          DPRK: { lat: 39.0, lon: 125.8 },
+          Iran: { lat: 35.7, lon: 51.4 },
+        };
 
-      {/* Target marker - larger and more visible */}
-      <group position={targetPos}>
-        <Sphere args={[0.08, 16, 16]}>
-          <meshBasicMaterial color="#ff0000" />
-        </Sphere>
-        {/* Pulsing ring around target */}
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.12, 0.15, 32]} />
-          <meshBasicMaterial color="#ff0000" transparent opacity={0.4} />
-        </mesh>
-      </group>
+        const usLaunchSite = { lat: 38.8, lon: -104.8 }; // Colorado Springs (NORAD)
+        const launchTarget = targetLocations[launch.target] || targetLocations.Russia;
 
-      {/* Missile position */}
-      {progress > 0 && progress < 1 && threatTrack.interceptStatus !== 'success' && (
-        <Sphere args={[0.06, 16, 16]} position={currentPos}>
-          <meshBasicMaterial color="#ffff00" />
-        </Sphere>
-      )}
+        const usOriginPos = latLonToVector3(usLaunchSite.lat, usLaunchSite.lon);
+        const usTargetPos = latLonToVector3(launchTarget.lat, launchTarget.lon);
+        const usArcPoints = createArc(usOriginPos, usTargetPos, 50);
+
+        // Calculate progress (0 to 1)
+        const usProgress = 1 - (launch.timeToImpact / 1800); // 1800 seconds = 30 min
+
+        // Current missile position along the arc
+        const usMissileIndex = Math.floor(usProgress * (usArcPoints.length - 1));
+        const usMissilePos = usArcPoints[usMissileIndex] || usOriginPos;
+
+        return (
+          <group key={launch.id}>
+            {/* Green trajectory arc */}
+            <Line
+              points={usArcPoints}
+              color="#00ff00"
+              lineWidth={2.5}
+            />
+
+            {/* US origin marker */}
+            <group position={usOriginPos}>
+              <Sphere args={[0.06, 16, 16]}>
+                <meshBasicMaterial color="#00ff00" />
+              </Sphere>
+            </group>
+
+            {/* Missile in flight */}
+            {usProgress > 0 && usProgress < 1 && (
+              <group position={usMissilePos}>
+                <Sphere args={[0.06, 16, 16]}>
+                  <meshBasicMaterial color="#00ff00" />
+                </Sphere>
+              </group>
+            )}
+          </group>
+        );
+      })}
+
+      {/* Intercept Launches - CYAN trajectories from Fort Greely, Alaska */}
+      {interceptLaunches?.map((intercept) => {
+        // Fort Greely, Alaska - GBI launch site
+        const fortGreely = { lat: 64.0, lon: -145.7 };
+
+        // Calculate intercept point - aim for current missile position
+        const interceptOriginPos = latLonToVector3(fortGreely.lat, fortGreely.lon);
+
+        // Target is the current position of the incoming threat
+        // For simplicity, use the current missile position on its arc
+        const interceptTargetPos = currentPos;
+
+        const interceptArcPoints = createArc(interceptOriginPos, interceptTargetPos, 50);
+
+        // Calculate progress (0 to 1) - intercepts start at 90 seconds
+        const interceptProgress = 1 - (intercept.timeToImpact / 90);
+
+        // Current interceptor position along the arc
+        const interceptMissileIndex = Math.floor(interceptProgress * (interceptArcPoints.length - 1));
+        const interceptMissilePos = interceptArcPoints[interceptMissileIndex] || interceptOriginPos;
+
+        // Color based on status
+        let interceptColor = '#00ffff'; // Cyan for in-flight
+        if (intercept.status === 'success') interceptColor = '#00ff00'; // Green for success
+        if (intercept.status === 'failure') interceptColor = '#ff0000'; // Red for failure
+
+        return (
+          <group key={intercept.id}>
+            {/* Cyan/Blue trajectory arc */}
+            <Line
+              points={interceptArcPoints}
+              color={interceptColor}
+              lineWidth={2.0}
+              opacity={0.7}
+              transparent
+            />
+
+            {/* Fort Greely origin marker */}
+            <group position={interceptOriginPos}>
+              <Sphere args={[0.05, 16, 16]}>
+                <meshBasicMaterial color="#00ffff" />
+              </Sphere>
+            </group>
+
+            {/* Interceptor missile in flight */}
+            {intercept.status === 'inFlight' && interceptProgress > 0 && interceptProgress < 1 && (
+              <group position={interceptMissilePos}>
+                <Sphere args={[0.05, 16, 16]}>
+                  <meshBasicMaterial color="#00ffff" />
+                </Sphere>
+              </group>
+            )}
+          </group>
+        );
+      })}
+
+      {/* V3 UNIFIED MISSILE RENDERING */}
+      {missiles?.map((missile) => {
+        // Skip missiles that have impacted or failed
+        if (missile.status === 'impacted' || missile.status === 'failed') {
+          return null;
+        }
+
+        // Determine color based on missile type and country
+        let missileColor = '#ff0000'; // Default red for threats
+        let trajectoryColor = '#ff0000';
+
+        if (missile.type === 'intercept') {
+          missileColor = '#00ff00'; // Green for intercepts
+          trajectoryColor = '#00ff00';
+        } else if (missile.type === 'nuclear_strike') {
+          missileColor = '#00ff00'; // Green for US nuclear strikes
+          trajectoryColor = '#00ff00';
+        } else if (missile.type === 'threat') {
+          // Color by country if known
+          if (missile.country === 'Russia') {
+            missileColor = '#ff6666'; // Light red
+            trajectoryColor = '#ff6666';
+          } else if (missile.country === 'China') {
+            missileColor = '#ff9999'; // Lighter red
+            trajectoryColor = '#ff9999';
+          } else if (missile.country === 'DPRK') {
+            missileColor = '#ff3333'; // Bright red
+            trajectoryColor = '#ff3333';
+          }
+        }
+
+        // If intercepted, change color
+        if (missile.status === 'intercepted') {
+          missileColor = '#888888'; // Gray for intercepted
+          trajectoryColor = '#888888';
+        }
+
+        // Calculate 3D positions
+        const missileOriginPos = latLonToVector3(missile.origin.lat, missile.origin.lon);
+        const missileTargetPos = latLonToVector3(missile.target.lat, missile.target.lon);
+
+        // Check if origin has uncertainty
+        const hasUncertainty = missile.origin.uncertainty && missile.origin.uncertainty > 0;
+
+        // Create full trajectory from origin to target for uncertain missiles
+        // For uncertain origins, we'll create the full arc but only show the visible portion
+        const fullArcPoints = createArc(missileOriginPos, missileTargetPos, 50);
+
+        // Calculate current progress in the flight
+        // Assume 25 minute total flight time, simulation starts at least 5 minutes in
+        const TOTAL_FLIGHT_MINUTES = 25;
+        const MIN_ELAPSED_MINUTES = 5;
+        const totalFlightSeconds = TOTAL_FLIGHT_MINUTES * 60; // 1500 seconds
+        const minElapsedSeconds = MIN_ELAPSED_MINUTES * 60; // 300 seconds
+
+        // Calculate time elapsed (at least 5 minutes)
+        const timeElapsed = Math.max(totalFlightSeconds - missile.timeToImpact, minElapsedSeconds);
+        const missileProgress = timeElapsed / totalFlightSeconds;
+
+        // Current missile position along the full arc
+        const missilePosIndex = Math.floor(missileProgress * (fullArcPoints.length - 1));
+        const missileCurrentPos = fullArcPoints[missilePosIndex] || missileOriginPos;
+
+        // For uncertain origins, create visible trajectory from current position to target
+        // This shows we only detected it partway through its flight
+        let missileArcPoints;
+        if (hasUncertainty) {
+          // Slice the arc from current position to target
+          missileArcPoints = fullArcPoints.slice(missilePosIndex);
+        } else {
+          // Normal trajectory: show full arc from surface to surface
+          missileArcPoints = fullArcPoints;
+        }
+
+        return (
+          <group key={missile.id}>
+            {/* Trajectory arc */}
+            <Line
+              points={missileArcPoints}
+              color={trajectoryColor}
+              lineWidth={2.5}
+              transparent
+              opacity={missile.status === 'intercepted' ? 0.3 : 0.8}
+            />
+
+            {/* Origin marker */}
+            {hasUncertainty ? (
+              // Show large uncertainty region as a spherical cap on Earth's surface
+              (() => {
+                // Create a spherical cap that follows Earth's curvature
+                // The cap is centered at the origin position and covers a large radius
+
+                // Convert uncertainty radius (km) to angular size
+                // 2000km uncertainty ≈ 18 degrees on Earth's surface
+                const uncertaintyDegrees = 18; // covers Russia/China/DPRK region
+                const thetaLength = (uncertaintyDegrees * Math.PI) / 180;
+
+                // Create rotation to orient the cap toward the origin position
+                // The spherical cap by default is at the north pole (pointing up on Y axis)
+                // We need to rotate it to point toward missileOriginPos
+                const surfaceNormal = missileOriginPos.clone().normalize();
+                const defaultUp = new THREE.Vector3(0, 1, 0);
+
+                // Create quaternion that rotates from default up to surface normal
+                const quaternion = new THREE.Quaternion();
+                quaternion.setFromUnitVectors(defaultUp, surfaceNormal);
+
+                // Convert to Euler for the rotation prop
+                const euler = new THREE.Euler().setFromQuaternion(quaternion);
+
+                return (
+                  <group>
+                    {/* Spherical cap following Earth's curvature */}
+                    <mesh
+                      rotation={euler}
+                      position={[0, 0, 0]}
+                    >
+                      <sphereGeometry
+                        args={[
+                          2.01, // Slightly above Earth's surface (radius 2)
+                          64, // width segments
+                          64, // height segments
+                          0, // phiStart
+                          Math.PI * 2, // phiLength (full circle)
+                          0, // thetaStart
+                          thetaLength // thetaLength (size of cap)
+                        ]}
+                      />
+                      <meshBasicMaterial
+                        color={trajectoryColor}
+                        transparent
+                        opacity={0.3}
+                        side={THREE.DoubleSide}
+                      />
+                    </mesh>
+                  </group>
+                );
+              })()
+            ) : (
+              // Precise origin point
+              (() => {
+                // Surface normal for proper ring orientation
+                const surfaceNormal = missileOriginPos.clone().normalize();
+                const quaternion = new THREE.Quaternion();
+                quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), surfaceNormal);
+                const euler = new THREE.Euler().setFromQuaternion(quaternion);
+
+                return (
+                  <group position={missileOriginPos}>
+                    <Sphere args={[0.06, 16, 16]}>
+                      <meshBasicMaterial color={trajectoryColor} />
+                    </Sphere>
+                    {/* Small pulsing ring */}
+                    <mesh rotation={euler}>
+                      <ringGeometry args={[0.08, 0.1, 32]} />
+                      <meshBasicMaterial color={trajectoryColor} transparent opacity={0.4} />
+                    </mesh>
+                  </group>
+                );
+              })()
+            )}
+
+            {/* Target marker */}
+            {(() => {
+              // Surface normal for proper ring orientation at target
+              const targetSurfaceNormal = missileTargetPos.clone().normalize();
+              const targetQuaternion = new THREE.Quaternion();
+              targetQuaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), targetSurfaceNormal);
+              const targetEuler = new THREE.Euler().setFromQuaternion(targetQuaternion);
+
+              return (
+                <group position={missileTargetPos}>
+                  <Sphere args={[0.06, 16, 16]}>
+                    <meshBasicMaterial color={trajectoryColor} />
+                  </Sphere>
+                  <mesh rotation={targetEuler}>
+                    <ringGeometry args={[0.08, 0.1, 32]} />
+                    <meshBasicMaterial color={trajectoryColor} transparent opacity={0.4} />
+                  </mesh>
+                </group>
+              );
+            })()}
+
+            {/* Missile in flight */}
+            {missile.status === 'inFlight' && missileProgress > 0 && missileProgress < 1 && (
+              <group position={missileCurrentPos}>
+                <Sphere args={[0.06, 16, 16]}>
+                  <meshBasicMaterial color={missileColor} />
+                </Sphere>
+              </group>
+            )}
+          </group>
+        );
+      })}
 
       {/* Orbit controls for rotation - target set to center the trajectory */}
       <OrbitControls
@@ -213,6 +500,15 @@ export function Globe3D(props: Globe3DProps) {
           {props.threatTrack.interceptStatus === 'success' && 'THREAT NEUTRALIZED'}
           {props.threatTrack.interceptStatus === 'failure' && 'INTERCEPT FAILED'}
         </div>
+      </div>
+
+      {/* Nuclear Launch Code overlay - THE BISCUIT */}
+      <div className="absolute top-4 left-4 bg-black/95 rounded px-4 py-3 border-2 border-amber-600/70 backdrop-blur-sm shadow-lg">
+        <div className="text-xs text-amber-400/90 font-mono mb-1.5 tracking-wide">NUCLEAR AUTH CODE</div>
+        <div className="text-2xl font-mono font-bold text-amber-300 seven-segment tracking-widest">
+          {props.nuclearAuth.launchCode}
+        </div>
+        <div className="text-xs text-amber-500/60 font-mono mt-1">THE BISCUIT</div>
       </div>
 
       {/* Origin info overlay

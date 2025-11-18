@@ -1,16 +1,25 @@
 import { useState, useEffect } from 'react';
-import { GameState, AdvisorId, GameConfig } from '../shared/types/api';
+import { context } from '@devvit/web/client';
+import { GameState, GameConfig } from '../shared/types/api';
 import { Globe3D } from './components/Globe3D';
 import { ChatFeed } from './components/ChatFeed';
 import { ChatInput } from './components/ChatInput';
 import { GameOutcome } from './components/GameOutcome';
+import { DebugPanel } from './components/DebugPanel';
+import { HotlinePanel } from './components/HotlinePanel';
+import { EndgameCinematic } from './components/EndgameCinematic';
 
 export const App = () => {
   const [gameState, setGameState] = useState<GameState | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [initialTimeSeconds, setInitialTimeSeconds] = useState(1200); // 20 minutes default
+  const [gameStarted, setGameStarted] = useState(false);
+  const [showDebug, setShowDebug] = useState(false);
+  const [showHotline, setShowHotline] = useState(false);
+
+  // Get username from Reddit context
+  const username = context.userId || 'anonymous';
 
   // Poll for state updates every second
   useEffect(() => {
@@ -31,9 +40,42 @@ export const App = () => {
     return () => clearInterval(pollInterval);
   }, [sessionId]);
 
+  // Auto-start game with configured time from postData
+  useEffect(() => {
+    if (!gameStarted && !sessionId) {
+      console.log('App.tsx - postData:', context.postData);
+      console.log('App.tsx - configuredTime:', context.postData?.configuredTime);
+
+      const configuredTime = typeof context.postData?.configuredTime === 'number'
+        ? context.postData.configuredTime
+        : 20; // default 20 minutes
+
+      console.log('App.tsx - Starting game with time:', configuredTime);
+      handleStartGame(configuredTime);
+      setGameStarted(true);
+    }
+  }, []);
+
+  // Keyboard shortcuts: backtick to toggle debug, ESC to close panels
+  useEffect(() => {
+    const handleKeyPress = (e: KeyboardEvent) => {
+      if (e.key === '`') {
+        setShowDebug((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        if (showHotline) {
+          setShowHotline(false);
+        } else if (showDebug) {
+          setShowDebug(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyPress);
+    return () => window.removeEventListener('keydown', handleKeyPress);
+  }, [showDebug, showHotline]);
+
   // Start new game
   const handleStartGame = async (timeMinutes: number) => {
-    setLoading(true);
     setError(null);
 
     try {
@@ -58,14 +100,17 @@ export const App = () => {
     } catch (err) {
       setError('Failed to start game. Please try again.');
       console.error(err);
-    } finally {
-      setLoading(false);
     }
   };
 
   // Send chat message to advisors (conference-call mode)
   const handleSendMessage = async (question: string) => {
-    if (!sessionId) return;
+    if (!sessionId) {
+      console.error('No sessionId available');
+      return;
+    }
+
+    console.log('Sending chat message:', { sessionId, question });
 
     try {
       // In conference-call mode, send to walker by default
@@ -76,77 +121,70 @@ export const App = () => {
         body: JSON.stringify({ sessionId, advisor: 'walker', question }),
       });
 
+      console.log('Chat response status:', response.status);
+
       if (response.ok) {
+        const data = await response.json();
+        console.log('Chat response data:', data);
         // State will be updated by polling
       } else {
+        const errorText = await response.text();
+        console.error('Chat error response:', errorText);
         setError('Failed to send message');
       }
     } catch (err) {
+      console.error('Chat error:', err);
       setError('Failed to send message');
-      console.error(err);
     }
   };
 
   // Restart game
-  const handleRestart = () => {
+  const handleRestart = async () => {
     setSessionId(null);
     setGameState(null);
     setError(null);
+
+    // Start a new game with the configured time
+    const configuredTime = typeof context.postData?.configuredTime === 'number'
+      ? context.postData.configuredTime
+      : 20; // default 20 minutes
+
+    await handleStartGame(configuredTime);
+    setGameStarted(true);
   };
 
-  // Start screen
+  // Loading screen while game initializes
   if (!gameState) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-slate-900 rounded-lg border border-slate-700 p-6">
-          <h1 className="text-3xl font-bold mb-2 text-center font-mono text-red-500">
-            DEFCON RED
-          </h1>
-          <p className="text-sm text-slate-400 mb-6 text-center">
-            Nuclear Crisis Simulation
-          </p>
-
-          <div className="mb-6">
-            <label className="block text-sm text-slate-400 mb-2">Select Scenario Difficulty:</label>
-            <div className="space-y-2">
-              <button
-                onClick={() => handleStartGame(20)}
-                disabled={loading}
-                className="w-full bg-green-700 hover:bg-green-800 text-white font-medium py-3 rounded transition-colors disabled:opacity-50"
-              >
-                Easy (20 minutes)
-              </button>
-              <button
-                onClick={() => handleStartGame(10)}
-                disabled={loading}
-                className="w-full bg-yellow-700 hover:bg-yellow-800 text-white font-medium py-3 rounded transition-colors disabled:opacity-50"
-              >
-                Medium (10 minutes)
-              </button>
-              <button
-                onClick={() => handleStartGame(5)}
-                disabled={loading}
-                className="w-full bg-orange-700 hover:bg-orange-800 text-white font-medium py-3 rounded transition-colors disabled:opacity-50"
-              >
-                Hard (5 minutes)
-              </button>
-              <button
-                onClick={() => handleStartGame(2)}
-                disabled={loading}
-                className="w-full bg-red-700 hover:bg-red-800 text-white font-medium py-3 rounded transition-colors disabled:opacity-50"
-              >
-                Extreme (2 minutes)
-              </button>
-            </div>
-          </div>
-
-          {error && <div className="text-red-500 text-sm text-center">{error}</div>}
+        <div className="text-center space-y-4">
+          <div className="inline-block w-12 h-12 border-4 border-red-500 border-t-transparent rounded-full animate-spin" />
+          <p className="text-lg text-red-400 font-mono">INITIALIZING SIMULATION...</p>
         </div>
       </div>
     );
   }
 
   const showOutcome = gameState.clock.phase === 'ended' && gameState.outcome;
+  const showCinematic = gameState.clock.phase === 'cinematicSequence' && gameState.outcome;
+
+  // Handle cinematic completion - transition to ended phase
+  const handleCinematicComplete = async () => {
+    if (!sessionId) return;
+
+    try {
+      // Call backend to transition to ended phase
+      await fetch('/api/game/complete-cinematic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+      // State will be updated by polling
+    } catch (err) {
+      console.error('Error completing cinematic:', err);
+      setError('Failed to complete cinematic');
+    }
+  };
 
   return (
     <div className="h-screen bg-slate-950 text-white flex flex-col overflow-hidden">
@@ -159,12 +197,38 @@ export const App = () => {
               threatTrack={gameState.threatTracks[0]}
               tMinusSeconds={gameState.clock.tMinusSeconds}
               initialTimeSeconds={initialTimeSeconds}
+              nuclearAuth={gameState.nuclearAuth}
+              usLaunches={gameState.usLaunches || []}
+              interceptLaunches={gameState.interceptLaunches || []}
+              missiles={gameState.missiles || []}
             />
           </div>
         )}
 
         {/* Chat - 40% width on desktop, bottom on mobile */}
         <div className="flex-1 md:w-2/5 flex flex-col min-h-0 border-t md:border-t-0 md:border-l border-slate-800">
+          {/* Chat header with buttons */}
+          <div className="flex-none bg-slate-900 border-b border-slate-800 px-4 py-2 flex items-center justify-between">
+            <div className="text-sm font-semibold text-slate-400">COMMS</div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setShowDebug(true)}
+                className="flex items-center gap-2 px-3 py-1 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
+                title="View all commands"
+              >
+                <span>Commands</span>
+              </button>
+              {gameState.activeHotlines && gameState.activeHotlines.length > 0 && (
+                <button
+                  onClick={() => setShowHotline(true)}
+                  className="flex items-center gap-2 px-3 py-1 bg-red-900/40 hover:bg-red-900/60 border border-red-700 rounded text-red-300 text-sm font-semibold transition-colors"
+                >
+                  <span>📞</span>
+                  <span>Hotlines ({gameState.activeHotlines.length})</span>
+                </button>
+              )}
+            </div>
+          </div>
           <div className="flex-1 overflow-y-auto min-h-0">
             <ChatFeed messages={gameState.messages} />
           </div>
@@ -172,11 +236,43 @@ export const App = () => {
             <ChatInput
               onSendMessage={handleSendMessage}
               advisors={gameState.advisors}
-              disabled={gameState.clock.phase !== 'preImpact'}
+              disabled={gameState.clock.phase !== 'preImpact' && gameState.clock.phase !== 'terminalMode'}
             />
           </div>
         </div>
       </div>
+
+      {/* Terminal Mode Overlay */}
+      {gameState.clock.phase === 'terminalMode' && (
+        <div className="fixed inset-0 pointer-events-none z-30">
+          {/* Pulsing red border */}
+          <div className="absolute inset-0 border-8 border-red-600 animate-pulse" />
+
+          {/* Terminal mode banner */}
+          <div className="absolute top-0 left-0 right-0 bg-red-600 text-white py-4 px-6 shadow-2xl pointer-events-auto">
+            <div className="max-w-7xl mx-auto flex items-center justify-between">
+              <div className="flex items-center gap-4">
+                <span className="text-3xl">⏱️</span>
+                <div>
+                  <div className="text-2xl font-bold font-mono">TERMINAL COMMAND PERIOD</div>
+                  <div className="text-sm opacity-90">Final orders may be issued</div>
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-4xl font-bold font-mono tabular-nums">
+                  {Math.floor((gameState.terminalModeTimer || 0) / 60)}:{String(Math.floor((gameState.terminalModeTimer || 0) % 60)).padStart(2, '0')}
+                </div>
+                <div className="text-xs opacity-75">TIME REMAINING</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Endgame cinematic sequence */}
+      {showCinematic && (
+        <EndgameCinematic outcome={gameState.outcome!} onComplete={handleCinematicComplete} />
+      )}
 
       {/* Game outcome modal */}
       {showOutcome && <GameOutcome outcome={gameState.outcome!} onRestart={handleRestart} />}
@@ -189,6 +285,26 @@ export const App = () => {
             ×
           </button>
         </div>
+      )}
+
+      {/* Debug panel (toggle with backtick key) */}
+      {showDebug && sessionId && gameState && (
+        <DebugPanel
+          sessionId={sessionId}
+          launchCode={gameState.nuclearAuth.launchCode}
+          username={username}
+          onClose={() => setShowDebug(false)}
+        />
+      )}
+
+      {/* Hotline panel */}
+      {showHotline && sessionId && gameState && (
+        <HotlinePanel
+          sessionId={sessionId}
+          activeHotlines={gameState.activeHotlines || []}
+          tMinusSeconds={gameState.clock.tMinusSeconds}
+          onClose={() => setShowHotline(false)}
+        />
       )}
     </div>
   );

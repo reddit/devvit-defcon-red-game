@@ -21,21 +21,35 @@ export function MissileMap({ threatTrack, tMinusSeconds, initialTimeSeconds }: M
   // Target: Chicago (41.8°N, 87.6°W)
   const target = latLonToXY(41.8, -87.6);
 
-  // Get highest probability origin
+  // Get all possible origins with confidence
   const origins = threatTrack.confidenceLaunchOrigin;
-  const topOrigin = Object.entries(origins).sort((a, b) => b[1] - a[1])[0] || ['Unknown', 1];
+  const sortedOrigins = Object.entries(origins).sort((a, b) => b[1] - a[1]);
+  const topOrigin = sortedOrigins[0] || ['Unknown', 1];
 
-  // Origin locations with uncertainty (geographically accurate)
+  // Origin locations (geographically accurate)
   const originLocations: Record<
     string,
-    { lat: number; lon: number; uncertainty: number; displayName: string }
+    { lat: number; lon: number; displayName: string }
   > = {
-    DPRK: { lat: 39.0, lon: 125.8, uncertainty: 30, displayName: 'DPRK' }, // Pyongyang area
-    Russia: { lat: 55.8, lon: 37.6, uncertainty: 60, displayName: 'Russia' }, // Moscow
-    China: { lat: 39.9, lon: 116.4, uncertainty: 50, displayName: 'China' }, // Beijing
-    Iran: { lat: 35.7, lon: 51.4, uncertainty: 40, displayName: 'Iran' }, // Tehran
-    Unknown: { lat: 45.0, lon: 100.0, uncertainty: 100, displayName: 'Unknown' },
+    DPRK: { lat: 39.0, lon: 125.8, displayName: 'DPRK' }, // Pyongyang area
+    Russia: { lat: 55.8, lon: 37.6, displayName: 'Russia' }, // Moscow
+    China: { lat: 39.9, lon: 116.4, displayName: 'China' }, // Beijing
+    Iran: { lat: 35.7, lon: 51.4, displayName: 'Iran' }, // Tehran
+    USA: { lat: 38.9, lon: -77.0, displayName: 'USA' }, // Washington DC
+    Unknown: { lat: 45.0, lon: 100.0, displayName: 'Unknown' },
   };
+
+  // Calculate uncertainty based on confidence (inverse relationship)
+  // Lower confidence = larger uncertainty circle
+  const calculateUncertainty = (confidence: number) => {
+    // Base uncertainty: 150 pixels at 0% confidence, 30 pixels at 100% confidence
+    const maxUncertainty = 180;
+    const minUncertainty = 25;
+    return maxUncertainty - (confidence * (maxUncertainty - minUncertainty));
+  };
+
+  // Get all origins that have > 5% confidence
+  const significantOrigins = sortedOrigins.filter(([_, conf]) => conf > 0.05);
 
   const originData = originLocations[topOrigin[0]] || originLocations.Unknown;
   const originPos = latLonToXY(originData.lat, originData.lon);
@@ -129,49 +143,82 @@ export function MissileMap({ threatTrack, tMinusSeconds, initialTimeSeconds }: M
           ))}
         </g>
 
-        {/* Origin uncertainty zone */}
-        <g opacity="0.3">
-          <circle
-            cx={originPos.x}
-            cy={originPos.y}
-            r={originData.uncertainty}
-            fill="none"
-            stroke="#f59e0b"
-            strokeWidth="2"
-            strokeDasharray="5,5"
-          >
-            <animate
-              attributeName="r"
-              values={`${originData.uncertainty};${originData.uncertainty + 10};${originData.uncertainty}`}
-              dur="2s"
-              repeatCount="indefinite"
-            />
-          </circle>
-          <circle
-            cx={originPos.x}
-            cy={originPos.y}
-            r={originData.uncertainty * 0.7}
-            fill="#f59e0b"
-            opacity="0.1"
-          />
-        </g>
+        {/* All possible origin uncertainty zones */}
+        {significantOrigins.map(([countryId, confidence]) => {
+          const location = originLocations[countryId];
+          if (!location) return null;
 
-        {/* Launch origin marker */}
-        <g>
-          <circle cx={originPos.x} cy={originPos.y} r="6" fill="#f59e0b" filter="url(#glow)">
-            <animate attributeName="opacity" values="1;0.5;1" dur="1.5s" repeatCount="indefinite" />
-          </circle>
-          <text
-            x={originPos.x}
-            y={originPos.y - 15}
-            fontSize="10"
-            fill="#f59e0b"
-            textAnchor="middle"
-            className="font-mono font-bold"
-          >
-            {originData.displayName} {Math.round(topOrigin[1] * 100)}%
-          </text>
-        </g>
+          const pos = latLonToXY(location.lat, location.lon);
+          const uncertainty = calculateUncertainty(confidence);
+          const isTopOrigin = countryId === topOrigin[0];
+          const opacity = isTopOrigin ? 0.4 : 0.25;
+          const strokeColor = isTopOrigin ? '#f59e0b' : '#94a3b8';
+          const fillColor = isTopOrigin ? '#f59e0b' : '#64748b';
+
+          return (
+            <g key={countryId}>
+              {/* Uncertainty circle - pulsing */}
+              <circle
+                cx={pos.x}
+                cy={pos.y}
+                r={uncertainty}
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={isTopOrigin ? 2.5 : 1.5}
+                strokeDasharray="8,4"
+                opacity={opacity}
+              >
+                <animate
+                  attributeName="r"
+                  values={`${uncertainty};${uncertainty + 15};${uncertainty}`}
+                  dur="3s"
+                  repeatCount="indefinite"
+                />
+                <animate
+                  attributeName="opacity"
+                  values={`${opacity};${opacity * 0.6};${opacity}`}
+                  dur="3s"
+                  repeatCount="indefinite"
+                />
+              </circle>
+
+              {/* Inner filled circle */}
+              <circle
+                cx={pos.x}
+                cy={pos.y}
+                r={uncertainty * 0.5}
+                fill={fillColor}
+                opacity={0.08}
+              />
+
+              {/* Center marker point */}
+              <circle
+                cx={pos.x}
+                cy={pos.y}
+                r={isTopOrigin ? 6 : 4}
+                fill={strokeColor}
+                filter={isTopOrigin ? "url(#glow)" : undefined}
+              >
+                {isTopOrigin && (
+                  <animate attributeName="opacity" values="1;0.5;1" dur="1.5s" repeatCount="indefinite" />
+                )}
+              </circle>
+
+              {/* Label with confidence */}
+              <text
+                x={pos.x}
+                y={pos.y - uncertainty - 10}
+                fontSize={isTopOrigin ? 11 : 9}
+                fill={strokeColor}
+                textAnchor="middle"
+                className="font-mono font-bold"
+                opacity={0.9}
+              >
+                {location.displayName} {Math.round(confidence * 100)}%
+              </text>
+            </g>
+          );
+        })}
 
         {/* Chicago target marker */}
         <g>
