@@ -65,6 +65,12 @@ export interface ScenarioDefinition {
   isRealThreat: boolean; // false for sensor glitches, space debris, etc.
   warheadType: 'nuclear' | 'conventional' | 'none' | 'unknown'; // none = false alarm
 
+  // Scenario Briefing (shown before game starts)
+  briefingTitle: string; // e.g., "NUCLEAR ALERT - INBOUND TRACK DETECTED"
+  briefingText: string; // Multi-paragraph situation description
+  threatLevel: 'CRITICAL' | 'SEVERE' | 'ELEVATED' | 'UNKNOWN'; // Visual indicator
+  alertType: 'MISSILE_ALERT' | 'RADAR_ANOMALY' | 'INTELLIGENCE_WARNING'; // Category
+
   // Behavioral modifiers
   radarSignature: string;
   commsPatterns: {
@@ -277,6 +283,31 @@ export interface GameOutcome {
 }
 
 // ============================================================================
+// CONVERSATION TRACKING (V4 - Redundancy Reduction)
+// ============================================================================
+
+export interface TopicMention {
+  topic: string; // e.g., "time_remaining", "defcon_level", "attribution_russia"
+  lastMentionedAt: number; // T-minus when last mentioned
+  mentionedBy: AdvisorId | 'player' | 'system'; // Who mentioned it
+  suppressedUntil?: number; // T-minus when suppression expires (for user instructions)
+}
+
+export interface UserInstruction {
+  instruction: string; // Natural language: "stop telling me the time"
+  topic: string; // Normalized topic: "time_remaining"
+  appliedAt: number; // T-minus when instruction was given
+  expiresAt: number; // T-minus when suppression expires (3-5 minutes later)
+}
+
+export interface ConversationContext {
+  topicsDiscussed: Record<string, TopicMention>; // Key: topic string
+  userInstructions: UserInstruction[];
+  conversationSummary?: string; // Summary of messages before recent window
+  lastSummaryAt?: number; // Message count when last summarized
+}
+
+// ============================================================================
 // MAIN GAME STATE
 // ============================================================================
 
@@ -320,6 +351,13 @@ export interface GameState {
     threatTrackId: string; // which threat this is intercepting
   }>;
   lastCabinetConsult?: number; // T-minus when cabinet was last consulted
+
+  // V4 - Conversation tracking (redundancy reduction)
+  conversationContext?: ConversationContext;
+
+  // V5 - Sequential conversation threading
+  currentConversationId?: string; // ID of the active conversation thread
+  turnCount?: number; // Number of advisor responses in current thread (max 4)
 }
 
 // ============================================================================

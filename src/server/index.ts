@@ -20,7 +20,7 @@ import { createSession, loadState, saveState, sanitizeStateForClient } from './g
 import { advanceTick, shouldAutoTick } from './game/tick';
 import { applyOrder } from './game/orders';
 import { checkEarlyEnding, resolveImpact } from './game/outcomes';
-import { generateAdvisorResponse, generateMultiAdvisorResponse, initGemini } from './ai/gemini';
+import { generateAdvisorResponse, generateMultiAdvisorResponse, generateSequentialResponses, initGemini } from './ai/gemini';
 import { generateForeignLeaderResponse } from './ai/foreignLeader';
 
 const app = express();
@@ -237,10 +237,15 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       };
       state.messages.push(playerMessage);
 
-      // Generate multi-agent responses with intent detection
-      console.log('Calling generateMultiAdvisorResponse...');
-      const { responses, detectedIntents } = await generateMultiAdvisorResponse(state, question);
+      // V5: Generate SEQUENTIAL responses with intent detection and threading
+      console.log('Calling generateSequentialResponses...');
+      const { responses, detectedIntents, conversationId } = await generateSequentialResponses(state, question);
       console.log('Generated responses:', responses.length, 'intents:', detectedIntents.length);
+      console.log('Conversation ID:', conversationId);
+
+      // Update state with conversation thread info
+      state.currentConversationId = conversationId;
+      state.turnCount = responses.length;
 
       // Add diagnostic message if no intents detected
       if (detectedIntents.length === 0) {
@@ -328,24 +333,29 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
         }
       }
 
-      // Add advisor responses with staggered timestamps for natural conversation flow
+      // Add advisor responses with threading and staggered timestamps
       const respondingAdvisors = responses.filter((r) => r.shouldRespond && r.message);
       let baseTimestamp = Date.now();
+      const messageIds: string[] = [];
 
       for (let i = 0; i < respondingAdvisors.length; i++) {
         const response = respondingAdvisors[i];
-        // Stagger messages by 5 seconds each for natural turn-taking
-        const messageTimestamp = baseTimestamp + (i * 5000);
+        // Stagger messages by 2 seconds each for natural turn-taking
+        const messageTimestamp = baseTimestamp + (i * 2000);
+        const messageId = `msg_${messageTimestamp}_${response.advisorId}`;
 
         const advisorMessage: ChatMessage = {
-          id: `msg_${messageTimestamp}_${response.advisorId}`,
+          id: messageId,
           timestamp: messageTimestamp,
           role: 'advisor',
           from: response.advisorId,
           content: response.message!,
           tMinus: state.clock.tMinusSeconds,
+          conversationId, // Thread all responses together
+          replyTo: i === 0 ? [playerMessage.id] : [playerMessage.id, messageIds[i - 1]], // First replies to player, others reply to player + previous
         };
         state.messages.push(advisorMessage);
+        messageIds.push(messageId);
       }
 
       // Check for early ending conditions after orders
@@ -934,9 +944,83 @@ router.post('/internal/on-app-install', async (_req, res): Promise<void> => {
   }
 });
 
-router.post('/internal/menu/post-create', async (_req, res): Promise<void> => {
+// Helper function to get random scenario ID
+function getRandomScenarioId(): string {
+  const scenarioIds = ['rogue_dprk_slbm', 'russian_false_flag', 'pla_tech_demo', 'iranian_proxy', 'cyber_spoof', 'us_accident'];
+  return scenarioIds[Math.floor(Math.random() * scenarioIds.length)];
+}
+
+// Mod menu: Create 5-minute crisis
+router.post('/internal/menu/post-create-5min', async (_req, res): Promise<void> => {
   try {
-    const post = await createPost();
+    const post = await createPost({
+      configuredTime: 5,
+      scenarioId: getRandomScenarioId() as any,
+      title: 'DEFCON RED - Rapid Crisis (5 minutes)',
+    });
+
+    res.json({
+      navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${post.id}`,
+    });
+  } catch (error) {
+    console.error(`Error creating post: ${error}`);
+    res.status(400).json({
+      status: 'error',
+      message: 'Failed to create post',
+    });
+  }
+});
+
+// Mod menu: Create 10-minute crisis
+router.post('/internal/menu/post-create-10min', async (_req, res): Promise<void> => {
+  try {
+    const post = await createPost({
+      configuredTime: 10,
+      scenarioId: getRandomScenarioId() as any,
+      title: 'DEFCON RED - Standard Crisis (10 minutes)',
+    });
+
+    res.json({
+      navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${post.id}`,
+    });
+  } catch (error) {
+    console.error(`Error creating post: ${error}`);
+    res.status(400).json({
+      status: 'error',
+      message: 'Failed to create post',
+    });
+  }
+});
+
+// Mod menu: Create 15-minute crisis
+router.post('/internal/menu/post-create-15min', async (_req, res): Promise<void> => {
+  try {
+    const post = await createPost({
+      configuredTime: 15,
+      scenarioId: getRandomScenarioId() as any,
+      title: 'DEFCON RED - Extended Crisis (15 minutes)',
+    });
+
+    res.json({
+      navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${post.id}`,
+    });
+  } catch (error) {
+    console.error(`Error creating post: ${error}`);
+    res.status(400).json({
+      status: 'error',
+      message: 'Failed to create post',
+    });
+  }
+});
+
+// Mod menu: Create 20-minute crisis
+router.post('/internal/menu/post-create-20min', async (_req, res): Promise<void> => {
+  try {
+    const post = await createPost({
+      configuredTime: 20,
+      scenarioId: getRandomScenarioId() as any,
+      title: 'DEFCON RED - Full Analysis (20 minutes)',
+    });
 
     res.json({
       navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${post.id}`,

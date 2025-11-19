@@ -3,6 +3,19 @@
  */
 
 import { GameState, AdvisorId, ChatMessage, Order, OrderType } from '../../shared/types/api';
+import {
+  canAdvisorSpeak,
+  markAdvisorSpoke,
+  extractTopics,
+  trackTopicMention,
+  getRedundancyGuidance,
+  cleanupExpiredInstructions,
+} from '../game/conversation';
+import {
+  routeMessageToAdvisor,
+  getParticipatingAdvisors,
+  parseMentions,
+} from './router';
 
 // Gemini API endpoint
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -258,6 +271,63 @@ interface DetectedIntent {
 }
 
 /**
+ * V4 - Filter out redundant responses that are too similar to each other
+ * Uses simple word overlap to detect semantic similarity
+ */
+function filterRedundantResponses(
+  responses: AdvisorResponse[],
+  state: GameState
+): AdvisorResponse[] {
+  const filtered: AdvisorResponse[] = [];
+  const respondingAdvisors = responses.filter((r) => r.shouldRespond && r.message);
+
+  for (const response of respondingAdvisors) {
+    if (!response.message) continue;
+
+    // Check if this response is too similar to any already-accepted response
+    const isSimilar = filtered.some((existing) => {
+      if (!existing.message) return false;
+      return calculateSimilarity(response.message!, existing.message) > 0.7;
+    });
+
+    if (!isSimilar) {
+      filtered.push(response);
+    } else {
+      // Keep the original response but mark shouldRespond as false
+      filtered.push({ ...response, shouldRespond: false });
+    }
+  }
+
+  // Also include non-responding advisors
+  const nonResponders = responses.filter((r) => !r.shouldRespond);
+  return [...filtered, ...nonResponders];
+}
+
+/**
+ * Calculate similarity between two messages (0-1)
+ * Uses simple word overlap metric
+ */
+function calculateSimilarity(message1: string, message2: string): number {
+  const words1 = new Set(
+    message1
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length > 3)
+  );
+  const words2 = new Set(
+    message2
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length > 3)
+  );
+
+  const intersection = new Set([...words1].filter((w) => words2.has(w)));
+  const union = new Set([...words1, ...words2]);
+
+  return union.size > 0 ? intersection.size / union.size : 0;
+}
+
+/**
  * Generate responses from all advisors in conference-call mode
  * Each advisor gets their own context window and decides whether to respond
  */
@@ -272,10 +342,26 @@ export async function generateMultiAdvisorResponse(
     };
   }
 
-  // Only query advisors who are currently in the meeting
-  const advisorIds: AdvisorId[] = (Object.keys(state.advisors) as AdvisorId[]).filter(
+  // V4 - Clean up expired user instructions
+  cleanupExpiredInstructions(state);
+
+  // Get all advisors in meeting
+  const allInMeeting = (Object.keys(state.advisors) as AdvisorId[]).filter(
     (id) => state.advisors[id].inMeeting && state.advisors[id].alive
   );
+
+  // Check cooldowns (but be lenient for direct questions)
+  const advisorIds: AdvisorId[] = allInMeeting.filter((id) => {
+    const canSpeak = canAdvisorSpeak(state, id, 90);
+    console.log(`[COOLDOWN] ${id}: canSpeak=${canSpeak}, lastSpoke=${state.lastProactiveBriefing[id]}, tMinus=${state.clock.tMinusSeconds}`);
+    return canSpeak;
+  });
+
+  // If cooldowns filtered everyone out and this is a direct message from player, allow at least some advisors
+  if (advisorIds.length === 0 && allInMeeting.length > 0) {
+    console.log('[COOLDOWN] All advisors filtered by cooldown, allowing all in meeting to respond');
+    advisorIds.push(...allInMeeting);
+  }
 
   const recentMessages = getRecentMessages(state.messages, 10);
 
@@ -312,7 +398,34 @@ export async function generateMultiAdvisorResponse(
 
   const responses = await Promise.all(responsePromises);
 
-  return { responses, detectedIntents };
+  console.log('[RESPONSES] Raw responses:', responses.map(r => ({ id: r.advisorId, shouldRespond: r.shouldRespond, hasMessage: !!r.message })));
+
+  // V4 - Post-generation filtering: Remove responses that are too similar to each other
+  const filteredResponses = filterRedundantResponses(responses, state);
+
+  console.log('[RESPONSES] Filtered responses:', filteredResponses.map(r => ({ id: r.advisorId, shouldRespond: r.shouldRespond, hasMessage: !!r.message })));
+
+  // V4 - Track topics and mark advisors as having spoken (use filtered responses)
+  for (const response of filteredResponses) {
+    if (response.shouldRespond && response.message) {
+      // Mark that this advisor spoke
+      markAdvisorSpoke(state, response.advisorId);
+
+      // Extract and track topics from the message
+      const topics = extractTopics(response.message);
+      for (const topic of topics) {
+        trackTopicMention(state, topic, response.advisorId);
+      }
+    }
+  }
+
+  // Also track topics from player message
+  const playerTopics = extractTopics(playerMessage);
+  for (const topic of playerTopics) {
+    trackTopicMention(state, topic, 'player');
+  }
+
+  return { responses: filteredResponses, detectedIntents };
 }
 
 /**
@@ -336,9 +449,9 @@ function buildConferenceCallPrompt(
     .map(([country, conf]) => `${country} (${Math.round(conf * 100)}%)`)
     .join(', ');
 
-  // Format conversation history
+  // V4 - Format conversation history (expanded from 6 to 10 messages)
   const conversationHistory = recentMessages
-    .slice(-6)
+    .slice(-10)
     .map((msg) => {
       if (msg.role === 'player') {
         return `President: "${msg.content}"`;
@@ -352,6 +465,9 @@ function buildConferenceCallPrompt(
     })
     .filter(Boolean)
     .join('\n');
+
+  // V4 - Get redundancy guidance to help avoid repetition
+  const redundancyGuidance = getRedundancyGuidance(state);
 
   // Format detected intents
   const intentsText =
@@ -375,6 +491,7 @@ Recent conversation:
 ${conversationHistory}
 
 President's latest message: "${playerMessage}"
+${redundancyGuidance ? `\nREDUNDANCY ALERT:${redundancyGuidance}` : ''}
 
 IMPORTANT - RESPONSE DISCIPLINE:
 You are in a high-pressure conference call. Be SELECTIVE about when you speak:
@@ -825,3 +942,248 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
 
   return responses;
 }
+
+/**
+ * V5 - SEQUENTIAL CONVERSATION SYSTEM
+ * Generate advisor responses in turn-based sequence
+ * Each advisor sees previous responses before deciding to speak
+ */
+export async function generateSequentialResponses(
+  state: GameState,
+  playerMessage: string
+): Promise<{ responses: AdvisorResponse[]; detectedIntents: DetectedIntent[]; conversationId: string }> {
+  if (!GEMINI_API_KEY) {
+    return {
+      responses: getFallbackMultiResponse(state, playerMessage),
+      detectedIntents: [],
+      conversationId: `conv_${Date.now()}`,
+    };
+  }
+
+  // Start new conversation thread
+  const conversationId = `conv_${Date.now()}`;
+  const responses: AdvisorResponse[] = [];
+  const MAX_TURNS = 4;
+
+  // Detect player intent for order execution
+  const detectedIntents = await detectPlayerIntent(playerMessage, state);
+
+  // Determine participating advisors
+  const mentions = parseMentions(playerMessage);
+  const participatingAdvisors = getParticipatingAdvisors(playerMessage, state);
+
+  console.log(`[SEQUENTIAL] Conversation ${conversationId} started`);
+  console.log(`[SEQUENTIAL] @Mentions:`, mentions);
+  console.log(`[SEQUENTIAL] Participating:`, participatingAdvisors);
+
+  // If @mentions exist, only they can speak (exclusive mode)
+  const eligibleAdvisors = mentions.length > 0 ? mentions : participatingAdvisors;
+
+  // Route to determine primary speaker (only if no @mentions)
+  let primarySpeaker: AdvisorId;
+  if (mentions.length > 0) {
+    primarySpeaker = mentions[0];
+    console.log(`[SEQUENTIAL] Primary speaker (mentioned): ${primarySpeaker}`);
+  } else {
+    primarySpeaker = await routeMessageToAdvisor(playerMessage, state, GEMINI_API_KEY);
+    console.log(`[SEQUENTIAL] Primary speaker (routed): ${primarySpeaker}`);
+  }
+
+  // TURN 1: Primary speaker responds
+  const turn1Response = await generateAdvisorTurn(
+    state,
+    primarySpeaker,
+    playerMessage,
+    [],
+    detectedIntents,
+    conversationId
+  );
+
+  if (turn1Response.shouldRespond && turn1Response.message) {
+    responses.push(turn1Response);
+    console.log(`[SEQUENTIAL] Turn 1: ${primarySpeaker} responded`);
+  }
+
+  // TURNS 2-4: Other advisors respond sequentially
+  for (let turn = 2; turn <= MAX_TURNS && responses.length < MAX_TURNS; turn++) {
+    // Get advisors who haven't spoken yet
+    const alreadySpoken = responses.map((r) => r.advisorId);
+    const remainingAdvisors = eligibleAdvisors.filter((id) => !alreadySpoken.includes(id));
+
+    if (remainingAdvisors.length === 0) {
+      console.log(`[SEQUENTIAL] Turn ${turn}: No more advisors to query`);
+      break;
+    }
+
+    // Query remaining advisors in parallel (but they see previous responses)
+    const turnResponses = await Promise.all(
+      remainingAdvisors.map((advisorId) =>
+        generateAdvisorTurn(
+          state,
+          advisorId,
+          playerMessage,
+          responses,
+          detectedIntents,
+          conversationId
+        )
+      )
+    );
+
+    // Add responses from advisors who chose to speak
+    const newSpeakers = turnResponses.filter((r) => r.shouldRespond && r.message);
+
+    if (newSpeakers.length === 0) {
+      console.log(`[SEQUENTIAL] Turn ${turn}: No one wanted to add anything`);
+      break; // No one else wants to speak
+    }
+
+    responses.push(...newSpeakers);
+    console.log(`[SEQUENTIAL] Turn ${turn}: ${newSpeakers.map(r => r.advisorId).join(', ')} responded`);
+  }
+
+  console.log(`[SEQUENTIAL] Conversation ended with ${responses.length} responses`);
+
+  return { responses, detectedIntents, conversationId };
+}
+
+/**
+ * Generate a single advisor's response for one turn
+ * They can see all previous responses in this conversation
+ */
+async function generateAdvisorTurn(
+  state: GameState,
+  advisorId: AdvisorId,
+  playerMessage: string,
+  previousResponses: AdvisorResponse[],
+  detectedIntents: DetectedIntent[],
+  conversationId: string
+): Promise<AdvisorResponse> {
+  const advisor = state.advisors[advisorId];
+
+  if (!advisor.alive || !advisor.inMeeting) {
+    return { advisorId, shouldRespond: false };
+  }
+
+  try {
+    const recentMessages = getRecentMessages(state.messages, 10);
+    const prompt = buildSequentialTurnPrompt(
+      state,
+      advisor,
+      playerMessage,
+      previousResponses,
+      recentMessages,
+      detectedIntents
+    );
+
+    const response = await callGeminiWithDecision(prompt);
+    return {
+      advisorId,
+      shouldRespond: response.shouldRespond,
+      message: response.message,
+    };
+  } catch (error) {
+    console.error(`Error generating response for ${advisorId}:`, error);
+    return { advisorId, shouldRespond: false };
+  }
+}
+
+/**
+ * Build prompt for sequential turn-based conversation
+ * Includes previous responses from this conversation
+ */
+function buildSequentialTurnPrompt(
+  state: GameState,
+  advisor: { name: string; role: string; stance: string; id: string },
+  playerMessage: string,
+  previousResponses: AdvisorResponse[],
+  recentMessages: ChatMessage[],
+  detectedIntents: DetectedIntent[]
+): string {
+  const timeRemaining = formatTime(state.clock.tMinusSeconds);
+  const defcon = state.usPosture.defcon.STRATCOM;
+  const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
+
+  const attributionData = state.threatTracks[0]?.confidenceLaunchOrigin || {};
+  const attributionSummary = Object.entries(attributionData)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([country, conf]) => `${country} (${Math.round(conf * 100)}%)`)
+    .join(', ');
+
+  // Format conversation history
+  const conversationHistory = recentMessages
+    .slice(-10)
+    .map((msg) => {
+      if (msg.role === 'player') {
+        return `President: "${msg.content}"`;
+      } else if (msg.role === 'advisor' && msg.from) {
+        const advisorName = state.advisors[msg.from as AdvisorId]?.name || msg.from;
+        return `${advisorName}: "${msg.content}"`;
+      } else if (msg.role === 'system') {
+        return `[SYSTEM: ${msg.content}]`;
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+
+  // Format previous responses in THIS conversation
+  const currentConversation = previousResponses
+    .map((r) => {
+      const advisorName = state.advisors[r.advisorId]?.name || r.advisorId;
+      return `${advisorName}: "${r.message}"`;
+    })
+    .join('\n');
+
+  // Format detected intents
+  const intentsText =
+    detectedIntents.length > 0
+      ? `\n\nDetected Orders Being Executed:\n${detectedIntents.map((i) => `- ${i.orderType}`).join('\n')}`
+      : '';
+
+  const isFirstSpeaker = previousResponses.length === 0;
+
+  return `You are ${advisor.name}, ${advisor.role}, in a secure conference call with the President and other advisors during a nuclear crisis.
+
+Current Situation:
+- Time to impact: ${timeRemaining}
+- DEFCON: ${defcon}
+- Intercept status: ${interceptStatus}
+- Attribution: ${attributionSummary || 'Unknown'}
+- Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
+
+Your personality: ${advisor.stance}
+${intentsText}
+
+Recent conversation history:
+${conversationHistory}
+
+President's latest message: "${playerMessage}"
+
+${isFirstSpeaker ? 'You have been selected to respond to this question.' : `Other advisors have already responded:\n${currentConversation}\n\nNow it's your chance to add something if needed.`}
+
+IMPORTANT - RESPONSE DISCIPLINE:
+${isFirstSpeaker ? `As the primary advisor for this question, you should provide a clear, direct response.` : `Other advisors have already spoken. ONLY respond if:
+1. You STRONGLY disagree with what was said
+2. You have CRITICAL information they missed
+3. You have a DIFFERENT perspective that adds significant value
+4. The President specifically needs your expertise
+
+DO NOT respond if:
+- What was said is sufficient
+- You would just be agreeing or rephrasing
+- Your input is not urgently needed
+- This is outside your area of expertise`}
+
+Keep responses 1-3 sentences, direct and urgent. Address as 'Sir' or 'Mr. President'.
+
+Format your response as JSON:
+{
+  "shouldRespond": true/false,
+  "reasoning": "Brief internal reasoning",
+  "message": "Your response as ${advisor.name} (if shouldRespond is true)"
+}
+
+If shouldRespond is false, you can omit the message field.`;
+}
+

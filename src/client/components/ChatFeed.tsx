@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChatMessage } from '../../shared/types/api';
+import { TypingIndicator } from './TypingIndicator';
 
 interface ChatFeedProps {
   messages: ChatMessage[];
+  isTyping?: boolean;
 }
 
-export function ChatFeed({ messages }: ChatFeedProps) {
+export function ChatFeed({ messages, isTyping }: ChatFeedProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const prevMessageCountRef = useRef(messages.length);
@@ -138,6 +140,10 @@ export function ChatFeed({ messages }: ChatFeedProps) {
           </div>
         );
       })}
+
+      {/* Typing indicator */}
+      {isTyping && <TypingIndicator />}
+
       <div ref={bottomRef} />
     </div>
   );

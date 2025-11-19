@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { context } from '@devvit/web/client';
-import { GameState, GameConfig } from '../shared/types/api';
+import { GameState, GameConfig, ChatMessage } from '../shared/types/api';
 import { Globe3D } from './components/Globe3D';
 import { ChatFeed } from './components/ChatFeed';
 import { ChatInput } from './components/ChatInput';
@@ -8,6 +8,7 @@ import { GameOutcome } from './components/GameOutcome';
 import { DebugPanel } from './components/DebugPanel';
 import { HotlinePanel } from './components/HotlinePanel';
 import { EndgameCinematic } from './components/EndgameCinematic';
+import { useAudio } from './hooks/useAudio';
 
 export const App = () => {
   const [gameState, setGameState] = useState<GameState | null>(null);
@@ -18,6 +19,11 @@ export const App = () => {
   const [showDebug, setShowDebug] = useState(false);
   const [showHotline, setShowHotline] = useState(false);
   const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
+  const previousMessageCount = useRef<number>(0);
+
+  // Audio system
+  const { isMuted, toggleMute, playNotification } = useAudio();
 
   // Get username from Reddit context
   const username = context.userId || 'anonymous';
@@ -31,7 +37,42 @@ export const App = () => {
         const response = await fetch(`/api/game/status?sessionId=${sessionId}`);
         if (response.ok) {
           const data = await response.json();
-          setGameState(data.state);
+
+          // Preserve optimistic messages until real messages arrive
+          setGameState((prevState) => {
+            if (!prevState) return data.state;
+
+            // Find optimistic messages (ones with msg_optimistic_ prefix)
+            const optimisticMessages = prevState.messages.filter(
+              (m) => m.id.startsWith('msg_optimistic_')
+            );
+
+            // If there are optimistic messages, merge them with new state
+            if (optimisticMessages.length > 0) {
+              // Check if a real player message with similar content/timestamp has arrived
+              const hasRealPlayerMessage = data.state.messages.some(
+                (m: ChatMessage) =>
+                  m.role === 'player' &&
+                  optimisticMessages.some((opt) =>
+                    m.content === opt.content &&
+                    Math.abs(m.timestamp - opt.timestamp) < 5000 // Within 5 seconds
+                  )
+              );
+
+              // If real player message arrived, don't keep optimistic ones
+              if (hasRealPlayerMessage) {
+                return data.state;
+              }
+
+              // Otherwise, keep optimistic messages at the end
+              return {
+                ...data.state,
+                messages: [...data.state.messages, ...optimisticMessages],
+              };
+            }
+
+            return data.state;
+          });
         }
       } catch (err) {
         console.error('Error polling game state:', err);
@@ -41,18 +82,40 @@ export const App = () => {
     return () => clearInterval(pollInterval);
   }, [sessionId]);
 
-  // Auto-start game with configured time from postData
+  // Play notification sound when new advisor messages arrive and clear typing indicator
+  useEffect(() => {
+    if (!gameState) return;
+
+    const currentMessageCount = gameState.messages.filter(
+      (m) => m.role === 'advisor'
+    ).length;
+
+    if (previousMessageCount.current > 0 && currentMessageCount > previousMessageCount.current) {
+      playNotification();
+      // Clear typing indicator when new advisor messages arrive
+      setIsTyping(false);
+    }
+
+    previousMessageCount.current = currentMessageCount;
+  }, [gameState, playNotification]);
+
+  // Auto-start game with configured time and scenario from postData
   useEffect(() => {
     if (!gameStarted && !sessionId) {
       console.log('App.tsx - postData:', context.postData);
       console.log('App.tsx - configuredTime:', context.postData?.configuredTime);
+      console.log('App.tsx - scenarioId:', context.postData?.scenarioId);
 
       const configuredTime = typeof context.postData?.configuredTime === 'number'
         ? context.postData.configuredTime
         : 20; // default 20 minutes
 
-      console.log('App.tsx - Starting game with time:', configuredTime);
-      handleStartGame(configuredTime);
+      const scenarioId = typeof context.postData?.scenarioId === 'string'
+        ? context.postData.scenarioId
+        : undefined; // Let backend pick default if not provided
+
+      console.log('App.tsx - Starting game with time:', configuredTime, 'scenarioId:', scenarioId);
+      handleStartGame(configuredTime, scenarioId);
       setGameStarted(true);
     }
   }, []);
@@ -76,12 +139,13 @@ export const App = () => {
   }, [showDebug, showHotline]);
 
   // Start new game
-  const handleStartGame = async (timeMinutes: number) => {
+  const handleStartGame = async (timeMinutes: number, scenarioId?: string) => {
     setError(null);
 
     try {
       const config: GameConfig = {
         initialTimeToImpactMinutes: timeMinutes,
+        scenarioId,
       };
 
       const response = await fetch('/api/game/start', {
@@ -106,12 +170,34 @@ export const App = () => {
 
   // Send chat message to advisors (conference-call mode)
   const handleSendMessage = async (question: string) => {
-    if (!sessionId) {
-      console.error('No sessionId available');
+    if (!sessionId || !gameState) {
+      console.error('No sessionId or gameState available');
       return;
     }
 
     console.log('Sending chat message:', { sessionId, question });
+
+    // Optimistic UI update - add player message immediately
+    const optimisticMessage: ChatMessage = {
+      id: `msg_optimistic_${Date.now()}`,
+      timestamp: Date.now(),
+      role: 'player',
+      from: 'player',
+      content: question,
+      tMinus: gameState.clock.tMinusSeconds,
+    };
+
+    // Add optimistic message to local state
+    setGameState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        messages: [...prev.messages, optimisticMessage],
+      };
+    });
+
+    // Show typing indicator
+    setIsTyping(true);
 
     try {
       // In conference-call mode, send to walker by default
@@ -127,15 +213,35 @@ export const App = () => {
       if (response.ok) {
         const data = await response.json();
         console.log('Chat response data:', data);
-        // State will be updated by polling
+        // State will be updated by polling - it will replace the optimistic message
       } else {
         const errorText = await response.text();
         console.error('Chat error response:', errorText);
         setError('Failed to send message');
+
+        // Remove optimistic message on error
+        setGameState((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            messages: prev.messages.filter((m) => m.id !== optimisticMessage.id),
+          };
+        });
       }
     } catch (err) {
       console.error('Chat error:', err);
       setError('Failed to send message');
+
+      // Remove optimistic message on error
+      setGameState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          messages: prev.messages.filter((m) => m.id !== optimisticMessage.id),
+        };
+      });
+      // Clear typing indicator on error
+      setIsTyping(false);
     }
   };
 
@@ -216,17 +322,38 @@ export const App = () => {
               transition: 'all 0.5s ease-in-out'
             }}
           >
-            {/* Minimize button - visible on mobile/tablet */}
+            {/* Control buttons - top left */}
             {!mapCollapsed && (
-              <button
-                onClick={() => setMapCollapsed(true)}
-                className="md:hidden absolute top-4 left-4 z-10 bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
-                title="Minimize map"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
-              </button>
+              <div className="absolute top-4 left-4 z-10 flex gap-2">
+                {/* Minimize button - visible on mobile/tablet */}
+                <button
+                  onClick={() => setMapCollapsed(true)}
+                  className="md:hidden bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
+                  title="Minimize map"
+                >
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+
+                {/* Mute button */}
+                <button
+                  onClick={toggleMute}
+                  className="bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
+                  title={isMuted ? "Unmute audio" : "Mute audio"}
+                >
+                  {isMuted ? (
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                    </svg>
+                  ) : (
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                    </svg>
+                  )}
+                </button>
+              </div>
             )}
             <Globe3D
               threatTrack={gameState.threatTracks[0]}
@@ -285,7 +412,7 @@ export const App = () => {
         {/* Chat - 40% width on desktop, bottom on mobile */}
         <div className="flex-1 md:w-2/5 flex flex-col min-h-0 border-t md:border-t-0 md:border-l border-slate-800">
           <div className="flex-1 overflow-y-auto min-h-0">
-            <ChatFeed messages={gameState.messages} />
+            <ChatFeed messages={gameState.messages} isTyping={isTyping} />
           </div>
 
           {/* Action bar - Commands and Hotlines */}

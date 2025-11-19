@@ -1,6 +1,6 @@
 import { GameState, GameConfig, AdvisorId } from '../../shared/types/api';
 import { Missile, MissileType, MissileCountry, MissileStatus } from '../../shared/types/game';
-import { selectScenarioV2, generateLaunchCode } from './scenariosV2';
+import { selectScenarioV2, generateLaunchCode } from '../../shared/scenariosV2';
 
 /**
  * Create initial game state for a new session
@@ -252,6 +252,18 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         description: `Ballistic object inbound to Chicago. ${scenario.radarSignature}`,
       },
     ],
+
+    // V4 - Conversation tracking (redundancy reduction)
+    conversationContext: {
+      topicsDiscussed: {},
+      userInstructions: [],
+      conversationSummary: undefined,
+      lastSummaryAt: undefined,
+    },
+
+    // V5 - Sequential conversation threading
+    currentConversationId: undefined,
+    turnCount: 0,
   };
 
   return state;
@@ -262,7 +274,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
  */
 export function getAvailableScenarios() {
   // Import SCENARIOS_V2 here to avoid circular dependency
-  const { SCENARIOS_V2 } = require('./scenariosV2');
+  const { SCENARIOS_V2 } = require('../../shared/scenariosV2');
   return Object.values(SCENARIOS_V2).map((s: any) => ({
     id: s.id,
     name: s.name,
