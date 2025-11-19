@@ -237,10 +237,43 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       };
       state.messages.push(playerMessage);
 
-      // V5: Generate SEQUENTIAL responses with intent detection and threading
-      console.log('Calling generateSequentialResponses...');
-      const { responses, detectedIntents, conversationId } = await generateSequentialResponses(state, question);
-      console.log('Generated responses:', responses.length, 'intents:', detectedIntents.length);
+      // V5: Generate SEQUENTIAL responses with STREAMING (responses appear as ready)
+      console.log('Calling generateSequentialResponses (streaming)...');
+
+      // Track messages added during streaming
+      const streamedMessageIds: string[] = [];
+      let streamConversationId = '';
+
+      // Callback: Add messages to state immediately as they're ready
+      const onResponseReady = (response: AdvisorResponse, conversationId: string) => {
+        streamConversationId = conversationId;
+        const messageTimestamp = Date.now();
+        const messageId = `msg_${messageTimestamp}_${response.advisorId}`;
+
+        const advisorMessage: ChatMessage = {
+          id: messageId,
+          timestamp: messageTimestamp,
+          role: 'advisor',
+          from: response.advisorId,
+          content: response.message!,
+          tMinus: state.clock.tMinusSeconds,
+          conversationId,
+          replyTo: streamedMessageIds.length === 0 ? [playerMessage.id] : [playerMessage.id, streamedMessageIds[streamedMessageIds.length - 1]],
+        };
+
+        state.messages.push(advisorMessage);
+        streamedMessageIds.push(messageId);
+
+        console.log(`[STREAMING] Added ${response.advisorId} response to state (visible in ${(1000 - (Date.now() % 1000))}ms via polling)`);
+      };
+
+      const { responses, detectedIntents, conversationId } = await generateSequentialResponses(
+        state,
+        question,
+        onResponseReady
+      );
+
+      console.log('Sequential responses completed:', responses.length, 'intents:', detectedIntents.length);
       console.log('Conversation ID:', conversationId);
 
       // Update state with conversation thread info
@@ -333,30 +366,8 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
         }
       }
 
-      // Add advisor responses with threading and staggered timestamps
-      const respondingAdvisors = responses.filter((r) => r.shouldRespond && r.message);
-      let baseTimestamp = Date.now();
-      const messageIds: string[] = [];
-
-      for (let i = 0; i < respondingAdvisors.length; i++) {
-        const response = respondingAdvisors[i];
-        // Stagger messages by 2 seconds each for natural turn-taking
-        const messageTimestamp = baseTimestamp + (i * 2000);
-        const messageId = `msg_${messageTimestamp}_${response.advisorId}`;
-
-        const advisorMessage: ChatMessage = {
-          id: messageId,
-          timestamp: messageTimestamp,
-          role: 'advisor',
-          from: response.advisorId,
-          content: response.message!,
-          tMinus: state.clock.tMinusSeconds,
-          conversationId, // Thread all responses together
-          replyTo: i === 0 ? [playerMessage.id] : [playerMessage.id, messageIds[i - 1]], // First replies to player, others reply to player + previous
-        };
-        state.messages.push(advisorMessage);
-        messageIds.push(messageId);
-      }
+      // NOTE: Advisor responses are now added via streaming callback (onResponseReady)
+      // Messages appear in state immediately as each turn completes
 
       // Check for early ending conditions after orders
       if (detectedIntents.length > 0) {

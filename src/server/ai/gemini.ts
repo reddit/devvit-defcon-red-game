@@ -950,7 +950,8 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
  */
 export async function generateSequentialResponses(
   state: GameState,
-  playerMessage: string
+  playerMessage: string,
+  onResponseReady?: (response: AdvisorResponse, conversationId: string) => void
 ): Promise<{ responses: AdvisorResponse[]; detectedIntents: DetectedIntent[]; conversationId: string }> {
   if (!GEMINI_API_KEY) {
     return {
@@ -1002,6 +1003,11 @@ export async function generateSequentialResponses(
   if (turn1Response.shouldRespond && turn1Response.message) {
     responses.push(turn1Response);
     console.log(`[SEQUENTIAL] Turn 1: ${primarySpeaker} responded`);
+
+    // Stream response immediately to client
+    if (onResponseReady) {
+      onResponseReady(turn1Response, conversationId);
+    }
   }
 
   // TURNS 2-4: Other advisors respond sequentially
@@ -1039,6 +1045,13 @@ export async function generateSequentialResponses(
 
     responses.push(...newSpeakers);
     console.log(`[SEQUENTIAL] Turn ${turn}: ${newSpeakers.map(r => r.advisorId).join(', ')} responded`);
+
+    // Stream each new response immediately to client
+    if (onResponseReady) {
+      for (const response of newSpeakers) {
+        onResponseReady(response, conversationId);
+      }
+    }
   }
 
   console.log(`[SEQUENTIAL] Conversation ended with ${responses.length} responses`);
