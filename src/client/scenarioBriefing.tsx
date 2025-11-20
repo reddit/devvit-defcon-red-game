@@ -115,9 +115,6 @@ function ScenarioBriefing() {
             loop
             playsInline
             className="w-full max-w-xs"
-            style={{
-              filter: 'drop-shadow(0 0 10px rgba(34, 197, 94, 0.8)) drop-shadow(0 0 20px rgba(34, 197, 94, 0.5))',
-            }}
           >
             <source src="/defcon_compressed.mp4" type="video/mp4" />
           </video>
