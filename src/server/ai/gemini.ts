@@ -1010,7 +1010,7 @@ export async function generateSequentialResponses(
     }
   }
 
-  // TURNS 2-4: Other advisors respond sequentially
+  // TURNS 2-4: Other advisors respond one at a time
   for (let turn = 2; turn <= MAX_TURNS && responses.length < MAX_TURNS; turn++) {
     // Get advisors who haven't spoken yet
     const alreadySpoken = responses.map((r) => r.advisorId);
@@ -1021,36 +1021,42 @@ export async function generateSequentialResponses(
       break;
     }
 
-    // Query remaining advisors in parallel (but they see previous responses)
-    const turnResponses = await Promise.all(
-      remainingAdvisors.map((advisorId) =>
-        generateAdvisorTurn(
-          state,
-          advisorId,
-          playerMessage,
-          responses,
-          detectedIntents,
-          conversationId
-        )
-      )
-    );
+    // Query advisors ONE AT A TIME (true sequential, not parallel)
+    let anyoneSpoke = false;
 
-    // Add responses from advisors who chose to speak
-    const newSpeakers = turnResponses.filter((r) => r.shouldRespond && r.message);
+    for (const advisorId of remainingAdvisors) {
+      // Each advisor sees all previous responses (including ones from this turn)
+      const advisorResponse = await generateAdvisorTurn(
+        state,
+        advisorId,
+        playerMessage,
+        responses,
+        detectedIntents,
+        conversationId
+      );
 
-    if (newSpeakers.length === 0) {
-      console.log(`[SEQUENTIAL] Turn ${turn}: No one wanted to add anything`);
-      break; // No one else wants to speak
+      // If advisor chose to speak, add response immediately
+      if (advisorResponse.shouldRespond && advisorResponse.message) {
+        responses.push(advisorResponse);
+        console.log(`[SEQUENTIAL] Turn ${turn}: ${advisorId} responded`);
+        anyoneSpoke = true;
+
+        // Stream response immediately to client
+        if (onResponseReady) {
+          onResponseReady(advisorResponse, conversationId);
+        }
+
+        // Stop if we've reached max turns
+        if (responses.length >= MAX_TURNS) {
+          break;
+        }
+      }
     }
 
-    responses.push(...newSpeakers);
-    console.log(`[SEQUENTIAL] Turn ${turn}: ${newSpeakers.map(r => r.advisorId).join(', ')} responded`);
-
-    // Stream each new response immediately to client
-    if (onResponseReady) {
-      for (const response of newSpeakers) {
-        onResponseReady(response, conversationId);
-      }
+    // If no one spoke in this entire turn, end conversation
+    if (!anyoneSpoke) {
+      console.log(`[SEQUENTIAL] Turn ${turn}: No one wanted to add anything`);
+      break;
     }
   }
 
