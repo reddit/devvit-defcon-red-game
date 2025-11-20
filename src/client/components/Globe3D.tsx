@@ -202,6 +202,72 @@ function GlobeContent({
         />
       </Sphere>
 
+      {/* ICBM Trajectory with Intercept Window Visualization */}
+      {(() => {
+        // Calculate the different phases of the trajectory
+        const boostPhaseEnd = 0.05; // 5% - end of boost phase
+        const terminalPhaseStart = 0.9; // 90% - start of terminal phase
+
+        const boostEndIndex = Math.floor(boostPhaseEnd * arcPoints.length);
+        const terminalStartIndex = Math.floor(terminalPhaseStart * arcPoints.length);
+
+        // Boost phase (0-5%): Red, no intercept possible
+        const boostPhasePoints = arcPoints.slice(0, boostEndIndex);
+        const boostGeometry = boostPhasePoints.length > 1
+          ? new THREE.BufferGeometry().setFromPoints(boostPhasePoints)
+          : null;
+
+        // Midcourse phase (5%-90%): Green/Cyan, intercept possible
+        const midcoursePoints = arcPoints.slice(boostEndIndex, terminalStartIndex);
+        const midcourseGeometry = midcoursePoints.length > 1
+          ? new THREE.BufferGeometry().setFromPoints(midcoursePoints)
+          : null;
+
+        // Terminal phase (90%-100%): Red, too late for GBI
+        const terminalPhasePoints = arcPoints.slice(terminalStartIndex);
+        const terminalGeometry = terminalPhasePoints.length > 1
+          ? new THREE.BufferGeometry().setFromPoints(terminalPhasePoints)
+          : null;
+
+        // Trail: from origin to current position (where missile has been)
+        const trailPoints = arcPoints.slice(0, currentPointIndex + 1);
+        const trailGeometry = trailPoints.length > 1
+          ? new THREE.BufferGeometry().setFromPoints(trailPoints)
+          : null;
+
+        return (
+          <>
+            {/* Boost phase - Red, no intercept */}
+            {boostGeometry && (
+              <line geometry={boostGeometry}>
+                <lineBasicMaterial color="#ff4444" opacity={0.3} transparent linewidth={2} />
+              </line>
+            )}
+
+            {/* Midcourse phase - Cyan/Green, intercept window */}
+            {midcourseGeometry && (
+              <line geometry={midcourseGeometry}>
+                <lineBasicMaterial color="#00ffff" opacity={0.4} transparent linewidth={2} />
+              </line>
+            )}
+
+            {/* Terminal phase - Red, too late */}
+            {terminalGeometry && (
+              <line geometry={terminalGeometry}>
+                <lineBasicMaterial color="#ff4444" opacity={0.3} transparent linewidth={2} />
+              </line>
+            )}
+
+            {/* Trail: Bright line showing where missile has traveled */}
+            {trailGeometry && (
+              <line geometry={trailGeometry}>
+                <lineBasicMaterial color="#ff0000" opacity={0.8} transparent linewidth={3} />
+              </line>
+            )}
+          </>
+        );
+      })()}
+
       {/* Intercept Zones - Green circles around GBI bases */}
       {interceptBases?.map((base) => {
         const zone = interceptZones?.find((z) => z.baseId === base.id);
