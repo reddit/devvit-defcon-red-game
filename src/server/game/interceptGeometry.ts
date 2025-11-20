@@ -76,14 +76,21 @@ export function calculateMissilePosition(
 
 /**
  * Determine if a missile is in the midcourse (interception) phase
- * Midcourse is roughly 20%-90% of flight time for ICBMs
+ * Midcourse starts after boost phase (~3-4 min) and ends before terminal phase
+ *
+ * For GBI intercepts:
+ * - Boost phase: ~3-5 minutes (first 5% of a 20-min flight)
+ * - Midcourse phase: 5%-90% of flight time (GBI intercept window)
+ * - Terminal phase: Last 10% (too late for GBI, THAAD only)
  */
 export function isInMidcoursePhase(missile: Missile, currentTime: number): boolean {
   const flightTime = (currentTime - missile.launchedAt) / 1000;
   const progress = flightTime / missile.totalFlightTime;
 
-  // Midcourse phase: after boost (20%) and before terminal (90%)
-  return progress >= 0.2 && progress <= 0.9;
+  // Midcourse phase: after boost (5%) and before terminal (90%)
+  // For a 20-minute flight: T-19:00 to T-2:00
+  // For a 10-minute flight: T-9:30 to T-1:00
+  return progress >= 0.05 && progress <= 0.9;
 }
 
 /**
