@@ -2,7 +2,13 @@ import { useRef, useMemo } from 'react';
 import { Canvas, useFrame, useLoader } from '@react-three/fiber';
 import { OrbitControls, Sphere, Line } from '@react-three/drei';
 import * as THREE from 'three';
-import { ThreatTrack, NuclearAuthentication, Missile } from '../../shared/types/api';
+import {
+  ThreatTrack,
+  NuclearAuthentication,
+  Missile,
+  InterceptBase,
+  InterceptZone,
+} from '../../shared/types/api';
 
 interface USLaunch {
   id: string;
@@ -29,6 +35,8 @@ interface Globe3DProps {
   usLaunches?: USLaunch[];
   interceptLaunches?: InterceptLaunch[];
   missiles?: Missile[]; // V3 unified missile tracking
+  interceptBases?: InterceptBase[]; // GBI/THAAD bases
+  interceptZones?: InterceptZone[]; // Active intercept zones
 }
 
 // Convert lat/lon to 3D coordinates on a sphere
@@ -63,6 +71,49 @@ function createArc(start: THREE.Vector3, end: THREE.Vector3, segments: number = 
   return points;
 }
 
+// Create a circle on the globe surface representing an intercept zone
+function createInterceptZoneCircle(
+  centerLat: number,
+  centerLon: number,
+  radiusKm: number,
+  segments: number = 64
+): THREE.Vector3[] {
+  const points: THREE.Vector3[] = [];
+  const earthRadiusKm = 6371;
+  const globeRadius = 2; // Our 3D globe radius
+
+  // Angular radius in radians
+  const angularRadius = radiusKm / earthRadiusKm;
+
+  for (let i = 0; i <= segments; i++) {
+    const bearing = (i / segments) * Math.PI * 2;
+
+    // Calculate point on circle using spherical geometry
+    const centerLatRad = (centerLat * Math.PI) / 180;
+    const centerLonRad = (centerLon * Math.PI) / 180;
+
+    const lat = Math.asin(
+      Math.sin(centerLatRad) * Math.cos(angularRadius) +
+        Math.cos(centerLatRad) * Math.sin(angularRadius) * Math.cos(bearing)
+    );
+
+    const lon =
+      centerLonRad +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularRadius) * Math.cos(centerLatRad),
+        Math.cos(angularRadius) - Math.sin(centerLatRad) * Math.sin(lat)
+      );
+
+    const latDeg = (lat * 180) / Math.PI;
+    const lonDeg = (lon * 180) / Math.PI;
+
+    const point = latLonToVector3(latDeg, lonDeg, globeRadius + 0.01); // Slightly above surface
+    points.push(point);
+  }
+
+  return points;
+}
+
 function MissileMarker({ position, color, label }: { position: THREE.Vector3; color: string; label: string }) {
   return (
     <group position={position}>
@@ -76,7 +127,17 @@ function MissileMarker({ position, color, label }: { position: THREE.Vector3; co
   );
 }
 
-function GlobeContent({ threatTrack, tMinusSeconds, initialTimeSeconds, nuclearAuth, usLaunches, interceptLaunches, missiles }: Globe3DProps) {
+function GlobeContent({
+  threatTrack,
+  tMinusSeconds,
+  initialTimeSeconds,
+  nuclearAuth,
+  usLaunches,
+  interceptLaunches,
+  missiles,
+  interceptBases,
+  interceptZones,
+}: Globe3DProps) {
   const globeRef = useRef<THREE.Mesh>(null);
 
   // Load Earth texture
@@ -140,6 +201,35 @@ function GlobeContent({ threatTrack, tMinusSeconds, initialTimeSeconds, nuclearA
           transparent
         />
       </Sphere>
+
+      {/* Intercept Zones - Green circles around GBI bases */}
+      {interceptBases?.map((base) => {
+        const zone = interceptZones?.find((z) => z.baseId === base.id);
+        if (!zone) return null;
+
+        const zonePoints = createInterceptZoneCircle(base.location.lat, base.location.lon, zone.radius);
+        const zoneGeometry = new THREE.BufferGeometry().setFromPoints(zonePoints);
+
+        // Green if can intercept, grey if passed/inactive
+        const zoneColor = zone.canIntercept ? '#00ff00' : '#666666';
+        const zoneOpacity = zone.canIntercept ? 0.4 : 0.2;
+
+        return (
+          <group key={base.id}>
+            {/* Zone circle */}
+            <line geometry={zoneGeometry}>
+              <lineBasicMaterial color={zoneColor} opacity={zoneOpacity} transparent linewidth={2} />
+            </line>
+
+            {/* Base marker */}
+            <group position={latLonToVector3(base.location.lat, base.location.lon, 2.03)}>
+              <Sphere args={[0.04, 16, 16]}>
+                <meshBasicMaterial color={zone.canIntercept ? '#00ff00' : '#666666'} />
+              </Sphere>
+            </group>
+          </group>
+        );
+      })}
 
       {/* OLD TRAJECTORY SYSTEM - DISABLED (V3 unified system used instead) */}
 

@@ -1,6 +1,7 @@
 import { GameState, GameConfig, AdvisorId } from '../../shared/types/api';
-import { Missile, MissileType, MissileCountry, MissileStatus } from '../../shared/types/game';
+import { Missile, MissileType, MissileCountry, MissileStatus, InterceptBase } from '../../shared/types/game';
 import { selectScenarioV2, generateLaunchCode } from '../../shared/scenariosV2';
+import { GBI_BASES } from './interceptGeometry';
 
 /**
  * Create initial game state for a new session
@@ -71,6 +72,11 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         cabinetEvacuating: false,
       },
       thaadDeployed: false,
+      interceptBases: GBI_BASES.map((base) => ({
+        ...base,
+        availableInterceptors: base.totalInterceptors, // All interceptors available at start
+      })) as InterceptBase[],
+      interceptZones: [], // Will be calculated each tick
     },
     foreignPosture,
     domestic: {

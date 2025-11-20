@@ -1,5 +1,10 @@
 import { GameState, Order, ChatMessage, HotlineDialogue } from '../../shared/types/api';
 import { Missile, MissileType, MissileCountry, MissileStatus } from '../../shared/types/game';
+import {
+  selectBestInterceptBase,
+  calculateMissilePosition,
+  calculateInterceptTime,
+} from './interceptGeometry';
 
 /**
  * Apply a player order to the game state
@@ -87,12 +92,10 @@ function setDefcon(state: GameState, order: Order): { success: boolean; message:
 }
 
 /**
- * AUTHORIZE_INTERCEPT: Launch missile interceptor
+ * AUTHORIZE_INTERCEPT: Launch missile interceptor(s)
+ * Now supports 1-5 interceptors with realistic zone-based validation
  */
-function authorizeIntercept(
-  state: GameState,
-  _order: Order
-): { success: boolean; message: string } {
+function authorizeIntercept(state: GameState, order: Order): { success: boolean; message: string } {
   const primaryTrack = state.threatTracks[0];
 
   if (!primaryTrack) {
@@ -103,21 +106,82 @@ function authorizeIntercept(
     return { success: false, message: 'Intercept already attempted or in progress' };
   }
 
-  // Launch intercept
+  // Get primary threat missile
+  const primaryThreatMissile = state.missiles?.find((m) => m.type === 'threat' && m.status === 'inFlight');
+  if (!primaryThreatMissile) {
+    return { success: false, message: 'No active threat missile detected' };
+  }
+
+  // Parse order parameters
+  const { interceptorCount, baseId } = order.payload as {
+    interceptorCount?: number;
+    baseId?: string;
+  };
+  const requestedCount = interceptorCount || 2; // Default to 2 (standard GBI doctrine)
+
+  // Validate interceptor count
+  if (requestedCount < 1 || requestedCount > 5) {
+    return { success: false, message: 'Interceptor count must be between 1 and 5' };
+  }
+
+  // Validate intercept zones and select base
+  const interceptBases = state.usPosture.interceptBases || [];
+  const interceptZones = state.usPosture.interceptZones || [];
+
+  // Select base (either specified or auto-select best)
+  let selectedBase;
+  if (baseId) {
+    selectedBase = interceptBases.find((b) => b.id === baseId);
+    if (!selectedBase) {
+      return { success: false, message: `Base ${baseId} not found` };
+    }
+  } else {
+    selectedBase = selectBestInterceptBase(
+      interceptBases,
+      interceptZones,
+      primaryThreatMissile,
+      Date.now()
+    );
+  }
+
+  if (!selectedBase) {
+    return {
+      success: false,
+      message:
+        'No intercept base is in position. Threat has passed intercept zones or is not in midcourse phase.',
+    };
+  }
+
+  // Check if base zone can intercept
+  const baseZone = interceptZones.find((z) => z.baseId === selectedBase!.id);
+  if (!baseZone || !baseZone.canIntercept) {
+    return {
+      success: false,
+      message: `${selectedBase.name} cannot intercept. Threat is outside intercept window.`,
+    };
+  }
+
+  // Check if base has enough interceptors
+  if (selectedBase.availableInterceptors < requestedCount) {
+    return {
+      success: false,
+      message: `${selectedBase.name} only has ${selectedBase.availableInterceptors} interceptors available. Requested: ${requestedCount}`,
+    };
+  }
+
+  // === INTERCEPT AUTHORIZED ===
   primaryTrack.interceptStatus = 'launched';
 
-  // Track the intercept launch for visual display (2 GBI missiles)
+  // Initialize arrays if needed
   if (!state.interceptLaunches) state.interceptLaunches = [];
+  if (!state.missiles) state.missiles = [];
 
-  // Fort Greely, Alaska coordinates
-  const fortGreely = { lat: 64.0, lon: -145.7 };
+  // Calculate intercept point (current missile position)
+  const interceptPoint = calculateMissilePosition(primaryThreatMissile, Date.now());
+  const interceptTime = calculateInterceptTime(selectedBase.location, interceptPoint);
 
-  // Get primary threat missile (for targeting)
-  const primaryThreatMissile = state.missiles?.find(m => m.type === 'threat' && m.status === 'inFlight');
-  const interceptTarget = primaryThreatMissile ? primaryThreatMissile.target : { lat: 41.8781, lon: -87.6298 }; // Default to Chicago
-
-  // Launch 2 interceptors (standard GBI procedure)
-  for (let i = 0; i < 2; i++) {
+  // Launch interceptors
+  for (let i = 0; i < requestedCount; i++) {
     const interceptId = `intercept_${Date.now()}_${i}`;
 
     // Legacy format (for backward compatibility)
@@ -125,13 +189,12 @@ function authorizeIntercept(
       id: interceptId,
       launchedAt: Date.now(),
       launchedAtTMinus: state.clock.tMinusSeconds,
-      timeToImpact: 90, // 90 seconds to intercept
+      timeToImpact: Math.round(interceptTime),
       status: 'inFlight',
-      threatTrackId: primaryTrack.id,
+      threatTrackId: primaryTrack.id || primaryTrack.trackId,
     });
 
     // V3 unified format
-    if (!state.missiles) state.missiles = [];
     const interceptMissile: Missile = {
       id: interceptId,
       type: 'intercept' as MissileType,
@@ -139,20 +202,23 @@ function authorizeIntercept(
       launchedAt: Date.now(),
       launchedAtTMinus: state.clock.tMinusSeconds,
 
-      origin: fortGreely,
-      target: interceptTarget,
+      origin: selectedBase.location,
+      target: interceptPoint,
 
-      timeToImpact: 90,
-      totalFlightTime: 90,
+      timeToImpact: Math.round(interceptTime),
+      totalFlightTime: Math.round(interceptTime),
 
       status: 'inFlight' as MissileStatus,
       warheadAssessment: 'conventional',
 
-      targetMissileId: primaryThreatMissile?.id,
-      description: `GBI intercept missile #${i + 1} from Fort Greely`,
+      targetMissileId: primaryThreatMissile.id,
+      description: `GBI interceptor #${i + 1} from ${selectedBase.name}`,
     };
     state.missiles.push(interceptMissile);
   }
+
+  // Deduct interceptors from base inventory
+  selectedBase.availableInterceptors -= requestedCount;
 
   // Log the action
   const message: ChatMessage = {
@@ -160,16 +226,21 @@ function authorizeIntercept(
     timestamp: Date.now(),
     role: 'advisor',
     from: 'walker',
-    content: 'GBI launch authorized from Fort Greely. Two interceptors away. Time to intercept approximately 90 seconds.',
+    content: `GBI launch authorized from ${selectedBase.name}. ${requestedCount} interceptor${requestedCount > 1 ? 's' : ''} away. Time to intercept approximately ${Math.round(interceptTime)} seconds.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
-  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: GBI intercept authorized`);
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: ${requestedCount} GBI interceptors launched from ${selectedBase.name}`
+  );
 
   // Effects: reduces panic slightly, shows action
   state.domestic.panicLevel = Math.max(0, state.domestic.panicLevel - 0.05);
 
-  return { success: true, message: 'Intercept authorized' };
+  return {
+    success: true,
+    message: `${requestedCount} interceptor${requestedCount > 1 ? 's' : ''} launched from ${selectedBase.name}`,
+  };
 }
 
 /**

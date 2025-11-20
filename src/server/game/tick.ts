@@ -1,5 +1,6 @@
 import { GameState, ChatMessage } from '../../shared/types/api';
 import { resolveImpact } from './outcomes';
+import { calculateInterceptZones } from './interceptGeometry';
 
 /**
  * Advance the game simulation by one tick
@@ -44,6 +45,16 @@ export async function advanceTick(state: GameState): Promise<GameState> {
   // Update threat track ETAs
   for (const track of state.threatTracks) {
     track.etaToImpactSeconds = Math.max(0, track.etaToImpactSeconds - state.clock.tickSeconds);
+  }
+
+  // Recalculate intercept zones based on current missile position and phase
+  const primaryThreatMissile = state.missiles?.find((m) => m.type === 'threat' && m.status === 'inFlight');
+  if (primaryThreatMissile && state.usPosture.interceptBases) {
+    state.usPosture.interceptZones = calculateInterceptZones(
+      state.usPosture.interceptBases,
+      primaryThreatMissile,
+      now
+    );
   }
 
   // Update US launch ETAs

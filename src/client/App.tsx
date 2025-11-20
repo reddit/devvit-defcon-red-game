@@ -391,6 +391,8 @@ export const App = () => {
               usLaunches={gameState.usLaunches || []}
               interceptLaunches={gameState.interceptLaunches || []}
               missiles={gameState.missiles || []}
+              interceptBases={gameState.usPosture.interceptBases || []}
+              interceptZones={gameState.usPosture.interceptZones || []}
             />
           </div>
         )}

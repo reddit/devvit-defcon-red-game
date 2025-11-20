@@ -147,6 +147,25 @@ export interface ThreatTrack {
   interceptStatus: 'none' | 'pending' | 'launched' | 'success' | 'failure';
 }
 
+export interface InterceptBase {
+  id: string;
+  name: string;
+  location: { lat: number; lon: number };
+  type: 'GBI' | 'THAAD';
+  totalInterceptors: number; // Total inventory
+  availableInterceptors: number; // Remaining unused
+  maxRange: number; // Maximum intercept range in km
+  interceptAltitude: { min: number; max: number }; // Altitude range in km
+}
+
+export interface InterceptZone {
+  baseId: string;
+  center: { lat: number; lon: number };
+  radius: number; // in km
+  isActive: boolean; // false if missile has passed the zone
+  canIntercept: boolean; // considering all factors (timing, geometry, etc.)
+}
+
 export interface USPosture {
   defcon: {
     STRATCOM: number;
@@ -157,6 +176,8 @@ export interface USPosture {
     cabinetEvacuating: boolean;
   };
   thaadDeployed: boolean; // THAAD missile defense system
+  interceptBases: InterceptBase[]; // GBI and THAAD bases
+  interceptZones: InterceptZone[]; // Active intercept zones for current threat
 }
 
 export interface ForeignPosture {
@@ -241,7 +262,11 @@ export interface HotlineDialogue {
 
 export interface Order {
   orderType: OrderType;
-  payload: Record<string, unknown>;
+  payload: Record<string, unknown> & {
+    // AUTHORIZE_INTERCEPT specific
+    interceptorCount?: number; // 1-5 interceptors
+    baseId?: string; // Which base to launch from (optional, auto-select if not specified)
+  };
   timestamp: number;
 }
 
