@@ -412,4 +412,5 @@ export interface ChatRequest {
 
 export interface ChatResponse {
   message: ChatMessage;
+  expectedResponseCount?: number; // Number of advisor responses expected (for typing indicator)
 }

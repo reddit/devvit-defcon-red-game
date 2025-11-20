@@ -21,6 +21,8 @@ export const App = () => {
   const [mapCollapsed, setMapCollapsed] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const previousMessageCount = useRef<number>(0);
+  const [expectedResponseCount, setExpectedResponseCount] = useState<number>(0);
+  const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
 
   // Audio system
   const { isMuted, toggleMute, playNotification } = useAudio();
@@ -82,22 +84,33 @@ export const App = () => {
     return () => clearInterval(pollInterval);
   }, [sessionId]);
 
-  // Play notification sound when new advisor messages arrive and clear typing indicator
+  // Play notification sound when new advisor messages arrive and clear typing indicator when all responses received
   useEffect(() => {
     if (!gameState) return;
 
-    const currentMessageCount = gameState.messages.filter(
-      (m) => m.role === 'advisor'
-    ).length;
+    // Count advisor messages in the current conversation
+    const currentConversationMessages = gameState.messages.filter(
+      (m) => m.role === 'advisor' && m.conversationId === currentConversationId
+    );
+
+    const currentMessageCount = currentConversationMessages.length;
 
     if (previousMessageCount.current > 0 && currentMessageCount > previousMessageCount.current) {
       playNotification();
-      // Clear typing indicator when new advisor messages arrive
-      setIsTyping(false);
+
+      // Clear typing indicator ONLY when all expected responses have arrived
+      if (expectedResponseCount > 0 && currentMessageCount >= expectedResponseCount) {
+        console.log(`[TYPING] All ${expectedResponseCount} responses received, clearing typing indicator`);
+        setIsTyping(false);
+        setExpectedResponseCount(0);
+        setCurrentConversationId(null);
+      } else {
+        console.log(`[TYPING] ${currentMessageCount}/${expectedResponseCount} responses received, keeping typing indicator active`);
+      }
     }
 
     previousMessageCount.current = currentMessageCount;
-  }, [gameState, playNotification]);
+  }, [gameState, playNotification, expectedResponseCount, currentConversationId]);
 
   // Auto-start game with configured time and scenario from postData
   useEffect(() => {
@@ -213,6 +226,21 @@ export const App = () => {
       if (response.ok) {
         const data = await response.json();
         console.log('Chat response data:', data);
+
+        // Track expected response count and conversation ID for typing indicator
+        if (data.expectedResponseCount) {
+          setExpectedResponseCount(data.expectedResponseCount);
+          console.log(`[TYPING] Expecting ${data.expectedResponseCount} advisor responses`);
+        }
+
+        // Get conversation ID from first response
+        if (data.message?.conversationId) {
+          setCurrentConversationId(data.message.conversationId);
+        }
+
+        // Reset message count tracker for new conversation
+        previousMessageCount.current = 0;
+
         // State will be updated by polling - it will replace the optimistic message
       } else {
         const errorText = await response.text();

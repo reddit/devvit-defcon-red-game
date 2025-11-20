@@ -945,19 +945,20 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
 
 /**
  * Calculate realistic speaking delay based on message length
- * Simulates 150 words per minute speaking rate
+ * Simulates 150 words per minute speaking rate (with 50% speedup for better pacing)
  */
 function calculateSpeakingDelay(message: string): number {
   const WORDS_PER_MINUTE = 150;
   const MILLISECONDS_PER_MINUTE = 60000;
-  const MIN_DELAY_MS = 2000; // Minimum 2 seconds for very short messages
-  const MAX_DELAY_MS = 15000; // Maximum 15 seconds cap for very long messages
+  const MIN_DELAY_MS = 1000; // Minimum 1 second for very short messages
+  const MAX_DELAY_MS = 7500; // Maximum 7.5 seconds cap for very long messages
 
   const wordCount = message.split(/\s+/).length;
   const speakingTimeMs = (wordCount / WORDS_PER_MINUTE) * MILLISECONDS_PER_MINUTE;
 
-  // Clamp between min and max
-  return Math.max(MIN_DELAY_MS, Math.min(speakingTimeMs, MAX_DELAY_MS));
+  // Clamp between min and max, then apply 50% speedup
+  const clampedDelay = Math.max(MIN_DELAY_MS * 2, Math.min(speakingTimeMs, MAX_DELAY_MS * 2));
+  return clampedDelay * 0.5;
 }
 
 /**

@@ -392,6 +392,7 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
           content: 'Acknowledged.',
           tMinus: state.clock.tMinusSeconds,
         },
+        expectedResponseCount: responses.length, // For typing indicator
       };
 
       console.log('Sending chat response:', responsePayload);
