@@ -1,0 +1,243 @@
+import { StrictMode, useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { context, requestExpandedMode } from '@devvit/web/client';
+import { ScenarioId } from '../shared/types/game';
+import './index.css';
+
+function ScenarioBriefing() {
+  const [showNotification, setShowNotification] = useState(false);
+  const [typedText, setTypedText] = useState('');
+  const [showButton, setShowButton] = useState(false);
+
+  // Get scenario data from postData
+  const scenarioId = (context.postData?.scenarioId as ScenarioId) || 'rogue_dprk_slbm';
+  const configuredTime = (context.postData?.configuredTime as number) || 20;
+
+  // Countdown starts at configured time + 10 seconds
+  const initialSeconds = (configuredTime * 60) + 10;
+  const [countdown, setCountdown] = useState(initialSeconds);
+
+  const alertMessage = 'ATTN: POTUS - NUCLEAR LAUNCH DETECTED. AWAITING YOUR INSTRUCTIONS.';
+
+  // Countdown timer effect - continuously counts down
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // Show button first after 0.8 seconds
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setShowButton(true);
+    }, 800);
+
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Show notification after button, then start typing
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setShowNotification(true);
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Typewriter effect for the alert message
+  useEffect(() => {
+    if (!showNotification) return;
+
+    let currentIndex = 0;
+    const typingInterval = setInterval(() => {
+      if (currentIndex <= alertMessage.length) {
+        setTypedText(alertMessage.slice(0, currentIndex));
+        currentIndex++;
+      } else {
+        clearInterval(typingInterval);
+      }
+    }, 50); // 50ms per character for typewriter effect
+
+    return () => clearInterval(typingInterval);
+  }, [showNotification]);
+
+  const handleEnterGame = async (event: React.MouseEvent) => {
+    await requestExpandedMode(event.nativeEvent, 'game', { scenarioId, configuredTime });
+  };
+
+  // Format countdown as MM:SS
+  const formatTime = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="h-screen w-full bg-black text-white flex flex-col items-center justify-center overflow-hidden relative p-4">
+      {/* CRT Screen effect container */}
+      <div className="absolute inset-0 pointer-events-none z-0">
+        {/* Scanlines */}
+        <div
+          className="absolute inset-0 opacity-10"
+          style={{
+            backgroundImage: 'repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0, 255, 0, 0.03) 2px, rgba(0, 255, 0, 0.03) 4px)',
+          }}
+        />
+
+        {/* Phosphor glow */}
+        <div
+          className="absolute inset-0 opacity-20"
+          style={{
+            background: 'radial-gradient(ellipse at center, transparent 0%, rgba(0, 0, 0, 0.3) 100%)',
+            boxShadow: 'inset 0 0 100px rgba(0, 255, 0, 0.05)',
+          }}
+        />
+
+        {/* Flicker effect */}
+        <div
+          className="absolute inset-0 animate-pulse opacity-5"
+          style={{
+            background: 'rgba(0, 255, 0, 0.02)',
+            animation: 'flicker 0.15s infinite',
+          }}
+        />
+      </div>
+
+      {/* Content - compact for 320px height */}
+      <div className="w-full max-w-md flex flex-col items-center justify-center space-y-4 px-4 relative z-10">
+        {/* DEFCON Video - compact */}
+        <div className="text-center">
+          <video
+            autoPlay
+            muted
+            loop
+            playsInline
+            className="w-full max-w-xs"
+            style={{
+              filter: 'drop-shadow(0 0 10px rgba(34, 197, 94, 0.8)) drop-shadow(0 0 20px rgba(34, 197, 94, 0.5))',
+            }}
+          >
+            <source src="/defcon_compressed.mp4" type="video/mp4" />
+          </video>
+        </div>
+
+        {/* Countdown - compact */}
+        <div className="text-center">
+          <div
+            className="text-amber-400 text-3xl font-bold font-mono tabular-nums"
+            style={{
+              textShadow: '0 0 10px rgba(251, 191, 36, 0.8)',
+              fontFamily: 'monospace',
+            }}
+          >
+            {formatTime(countdown)}
+          </div>
+          <div
+            className="text-amber-400/50 text-xs font-mono tracking-wider mt-1"
+            style={{
+              textShadow: '0 0 5px rgba(251, 191, 36, 0.4)',
+            }}
+          >
+            TIME TO IMPACT
+          </div>
+        </div>
+
+        {/* Alert message - compact with fixed height */}
+        <div
+          className={`w-full transition-all duration-700 ease-out ${
+            showNotification
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 translate-y-4'
+          }`}
+        >
+          <div
+            className="bg-red-950/40 border-l-4 border-red-500 p-3 rounded-sm min-h-[3.5rem]"
+            style={{
+              boxShadow: '0 0 15px rgba(239, 68, 68, 0.3)',
+            }}
+          >
+            <p
+              className="text-red-100 text-xs font-mono tracking-wide"
+              style={{
+                textShadow: '0 0 5px rgba(254, 226, 226, 0.3)',
+              }}
+            >
+              {typedText}
+              {typedText.length < alertMessage.length && (
+                <span className="inline-block w-1 h-3 bg-red-400 ml-1 animate-pulse" />
+              )}
+            </p>
+          </div>
+        </div>
+
+        {/* Conference call notification button - appears after typing */}
+        <div
+          className={`w-full transition-all duration-500 ease-out ${
+            showButton
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 translate-y-4'
+          }`}
+        >
+          <button
+            onClick={handleEnterGame}
+            className="w-full bg-blue-600/90 hover:bg-blue-600 text-white px-4 py-3 rounded-lg border border-blue-400/30 cursor-pointer transition-all shadow-lg hover:shadow-xl animate-pulse-subtle"
+            style={{
+              boxShadow: '0 4px 20px rgba(37, 99, 235, 0.4)',
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-3">
+                {/* Video camera icon */}
+                <div className="bg-blue-500 rounded-full p-2">
+                  <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                    <path d="M2 6a2 2 0 012-2h6a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6zM14.553 7.106A1 1 0 0014 8v4a1 1 0 00.553.894l2 1A1 1 0 0018 13V7a1 1 0 00-1.447-.894l-2 1z" />
+                  </svg>
+                </div>
+                <div className="text-left">
+                  <div className="text-sm font-semibold">Situation Room</div>
+                  <div className="text-xs text-blue-200">Tap to join</div>
+                </div>
+              </div>
+              <div className="text-xl font-bold">JOIN</div>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      {/* Add custom animations */}
+      <style>{`
+        @keyframes flicker {
+          0%, 100% { opacity: 0.05; }
+          50% { opacity: 0.03; }
+        }
+
+        @keyframes pulse-subtle {
+          0%, 100% {
+            opacity: 1;
+            transform: scale(1);
+          }
+          50% {
+            opacity: 0.95;
+            transform: scale(1.02);
+          }
+        }
+
+        .animate-pulse-subtle {
+          animation: pulse-subtle 2s ease-in-out infinite;
+        }
+      `}</style>
+    </div>
+  );
+}
+
+// Mount the component
+const root = document.getElementById('root');
+if (root) {
+  createRoot(root).render(
+    <StrictMode>
+      <ScenarioBriefing />
+    </StrictMode>
+  );
+}
