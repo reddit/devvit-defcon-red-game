@@ -951,7 +951,7 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
 export async function generateSequentialResponses(
   state: GameState,
   playerMessage: string,
-  onResponseReady?: (response: AdvisorResponse, conversationId: string) => void
+  onResponseReady?: (response: AdvisorResponse, conversationId: string) => Promise<void>
 ): Promise<{ responses: AdvisorResponse[]; detectedIntents: DetectedIntent[]; conversationId: string }> {
   if (!GEMINI_API_KEY) {
     return {
@@ -1006,7 +1006,7 @@ export async function generateSequentialResponses(
 
     // Stream response immediately to client
     if (onResponseReady) {
-      onResponseReady(turn1Response, conversationId);
+      await onResponseReady(turn1Response, conversationId);
     }
   }
 
@@ -1043,7 +1043,7 @@ export async function generateSequentialResponses(
 
         // Stream response immediately to client
         if (onResponseReady) {
-          onResponseReady(advisorResponse, conversationId);
+          await onResponseReady(advisorResponse, conversationId);
         }
 
         // Stop if we've reached max turns

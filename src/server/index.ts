@@ -244,8 +244,8 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       const streamedMessageIds: string[] = [];
       let streamConversationId = '';
 
-      // Callback: Add messages to state immediately as they're ready
-      const onResponseReady = (response: AdvisorResponse, conversationId: string) => {
+      // Callback: Add messages to state immediately as they're ready and persist to Redis
+      const onResponseReady = async (response: AdvisorResponse, conversationId: string) => {
         streamConversationId = conversationId;
         const messageTimestamp = Date.now();
         const messageId = `msg_${messageTimestamp}_${response.advisorId}`;
@@ -264,7 +264,10 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
         state.messages.push(advisorMessage);
         streamedMessageIds.push(messageId);
 
-        console.log(`[STREAMING] Added ${response.advisorId} response to state (visible in ${(1000 - (Date.now() % 1000))}ms via polling)`);
+        // CRITICAL: Save to Redis immediately so polling clients see it
+        await saveState(state);
+
+        console.log(`[STREAMING] ${response.advisorId} response saved to Redis (visible to polling clients now)`);
       };
 
       const { responses, detectedIntents, conversationId } = await generateSequentialResponses(
