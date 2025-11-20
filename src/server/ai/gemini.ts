@@ -531,7 +531,7 @@ async function callGeminiWithDecision(
   }
 
   const endpoint = `${GEMINI_API_BASE}/models/gemini-2.0-flash-exp:generateContent?key=${GEMINI_API_KEY}`;
-
+  console.log('Calling Gemini at time:', new Date().toISOString());
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -944,6 +944,23 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
 }
 
 /**
+ * Calculate realistic speaking delay based on message length
+ * Simulates 150 words per minute speaking rate
+ */
+function calculateSpeakingDelay(message: string): number {
+  const WORDS_PER_MINUTE = 150;
+  const MILLISECONDS_PER_MINUTE = 60000;
+  const MIN_DELAY_MS = 2000; // Minimum 2 seconds for very short messages
+  const MAX_DELAY_MS = 15000; // Maximum 15 seconds cap for very long messages
+
+  const wordCount = message.split(/\s+/).length;
+  const speakingTimeMs = (wordCount / WORDS_PER_MINUTE) * MILLISECONDS_PER_MINUTE;
+
+  // Clamp between min and max
+  return Math.max(MIN_DELAY_MS, Math.min(speakingTimeMs, MAX_DELAY_MS));
+}
+
+/**
  * V5 - SEQUENTIAL CONVERSATION SYSTEM
  * Generate advisor responses in turn-based sequence
  * Each advisor sees previous responses before deciding to speak
@@ -1004,8 +1021,11 @@ export async function generateSequentialResponses(
     responses.push(turn1Response);
     console.log(`[SEQUENTIAL] Turn 1: ${primarySpeaker} responded`);
 
-    // Stream response immediately to client
+    // Add realistic delay before streaming (simulate speaking at 150 WPM)
     if (onResponseReady) {
+      const delayMs = calculateSpeakingDelay(turn1Response.message);
+      console.log(`[SEQUENTIAL] Simulating ${delayMs}ms speaking delay for ${primarySpeaker}`);
+      await new Promise(resolve => setTimeout(resolve, delayMs));
       await onResponseReady(turn1Response, conversationId);
     }
   }
@@ -1041,8 +1061,11 @@ export async function generateSequentialResponses(
         console.log(`[SEQUENTIAL] Turn ${turn}: ${advisorId} responded`);
         anyoneSpoke = true;
 
-        // Stream response immediately to client
+        // Add realistic delay before streaming (simulate speaking at 150 WPM)
         if (onResponseReady) {
+          const delayMs = calculateSpeakingDelay(advisorResponse.message);
+          console.log(`[SEQUENTIAL] Simulating ${delayMs}ms speaking delay for ${advisorId}`);
+          await new Promise(resolve => setTimeout(resolve, delayMs));
           await onResponseReady(advisorResponse, conversationId);
         }
 
