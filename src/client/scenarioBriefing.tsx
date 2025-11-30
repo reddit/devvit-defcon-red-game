@@ -11,7 +11,7 @@ function ScenarioBriefing() {
 
   // Get scenario data from postData
   const scenarioId = (context.postData?.scenarioId as ScenarioId) || 'rogue_dprk_slbm';
-  const configuredTime = (context.postData?.configuredTime as number) || 20;
+  const configuredTime = (context.postData?.configuredTime as number) || 31;
 
   // Countdown starts at configured time + 10 seconds
   const initialSeconds = (configuredTime * 60) + 10;
@@ -41,7 +41,7 @@ function ScenarioBriefing() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setShowNotification(true);
-    }, 1500);
+    }, 4000);
 
     return () => clearTimeout(timer);
   }, []);
@@ -63,6 +63,17 @@ function ScenarioBriefing() {
     return () => clearInterval(typingInterval);
   }, [showNotification]);
 
+  // Auto-dismiss notification after it's been fully typed and visible for 3 seconds
+  useEffect(() => {
+    if (typedText.length < alertMessage.length) return; // Wait for typing to complete
+
+    const dismissTimer = setTimeout(() => {
+      setShowNotification(false);
+    }, 3000); // Show for 3 seconds after typing completes
+
+    return () => clearTimeout(dismissTimer);
+  }, [typedText]);
+
   const handleEnterGame = async (event: React.MouseEvent) => {
     await requestExpandedMode(event.nativeEvent, 'game', { scenarioId, configuredTime });
   };
@@ -75,7 +86,7 @@ function ScenarioBriefing() {
   };
 
   return (
-    <div className="h-screen w-full bg-black text-white flex flex-col items-center justify-center overflow-hidden relative p-4">
+    <div className="h-screen w-full bg-black text-white flex flex-col items-center justify-center overflow-hidden relative p-2">
       {/* CRT Screen effect container */}
       <div className="absolute inset-0 pointer-events-none z-0">
         {/* Scanlines */}
@@ -106,15 +117,20 @@ function ScenarioBriefing() {
       </div>
 
       {/* Content - compact for 320px height */}
-      <div className="w-full max-w-md flex flex-col items-center justify-center space-y-4 px-4 relative z-10">
-        {/* DEFCON Video - compact */}
-        <div className="text-center">
+      <div className="w-full max-w-md flex flex-col items-center justify-center space-y-1.5 px-3 relative z-10">
+        {/* DEFCON Video - compact with bottom crop */}
+        <div className="text-center overflow-hidden">
           <video
             autoPlay
             muted
             loop
             playsInline
-            className="w-full max-w-xs"
+            className="w-full"
+            style={{
+              clipPath: 'inset(0 0 20px 0)',
+              marginBottom: '-20px',
+              maxWidth: '280px'
+            }}
           >
             <source src="/defcon_compressed.mp4" type="video/mp4" />
           </video>
@@ -123,7 +139,7 @@ function ScenarioBriefing() {
         {/* Countdown - compact */}
         <div className="text-center">
           <div
-            className="text-amber-400 text-3xl font-bold font-mono tabular-nums"
+            className="text-amber-400 text-2xl font-bold font-mono tabular-nums"
             style={{
               textShadow: '0 0 10px rgba(251, 191, 36, 0.8)',
               fontFamily: 'monospace',
@@ -132,7 +148,7 @@ function ScenarioBriefing() {
             {formatTime(countdown)}
           </div>
           <div
-            className="text-amber-400/50 text-xs font-mono tracking-wider mt-1"
+            className="text-amber-400/50 text-[10px] font-mono tracking-wider mt-0.5"
             style={{
               textShadow: '0 0 5px rgba(251, 191, 36, 0.4)',
             }}
@@ -141,29 +157,29 @@ function ScenarioBriefing() {
           </div>
         </div>
 
-        {/* Alert message - compact with fixed height */}
+        {/* Alert message - push notification style */}
         <div
-          className={`w-full transition-all duration-700 ease-out ${
+          className={`fixed top-2 left-2 right-2 max-w-md mx-auto z-50 transition-all duration-700 ease-out ${
             showNotification
-              ? 'opacity-100 translate-y-0'
-              : 'opacity-0 translate-y-4'
+              ? 'translate-y-0 opacity-100'
+              : '-translate-y-full opacity-0'
           }`}
         >
           <div
-            className="bg-red-950/40 border-l-4 border-red-500 p-3 rounded-sm min-h-[3.5rem]"
+            className="bg-red-950/95 border-l-4 border-red-500 p-1.5 rounded-sm min-h-[2.5rem] backdrop-blur-sm"
             style={{
-              boxShadow: '0 0 15px rgba(239, 68, 68, 0.3)',
+              boxShadow: '0 4px 20px rgba(239, 68, 68, 0.5), 0 0 15px rgba(239, 68, 68, 0.3)',
             }}
           >
             <p
-              className="text-red-100 text-xs font-mono tracking-wide"
+              className="text-red-100 text-[11px] font-mono tracking-wide leading-tight"
               style={{
                 textShadow: '0 0 5px rgba(254, 226, 226, 0.3)',
               }}
             >
               {typedText}
               {typedText.length < alertMessage.length && (
-                <span className="inline-block w-1 h-3 bg-red-400 ml-1 animate-pulse" />
+                <span className="inline-block w-1 h-2.5 bg-red-400 ml-1 animate-pulse" />
               )}
             </p>
           </div>
@@ -179,25 +195,25 @@ function ScenarioBriefing() {
         >
           <button
             onClick={handleEnterGame}
-            className="w-full bg-blue-600/90 hover:bg-blue-600 text-white px-4 py-3 rounded-lg border border-blue-400/30 cursor-pointer transition-all shadow-lg hover:shadow-xl animate-pulse-subtle"
+            className="w-full bg-blue-600/90 hover:bg-blue-600 text-white px-2.5 py-1.5 rounded-lg border border-blue-400/30 cursor-pointer transition-all shadow-lg hover:shadow-xl animate-pulse-subtle"
             style={{
               boxShadow: '0 4px 20px rgba(37, 99, 235, 0.4)',
             }}
           >
             <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-3">
+              <div className="flex items-center space-x-1.5">
                 {/* Video camera icon */}
-                <div className="bg-blue-500 rounded-full p-2">
-                  <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                <div className="bg-blue-500 rounded-full p-1">
+                  <svg className="w-3 h-3 text-white" fill="currentColor" viewBox="0 0 20 20">
                     <path d="M2 6a2 2 0 012-2h6a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6zM14.553 7.106A1 1 0 0014 8v4a1 1 0 00.553.894l2 1A1 1 0 0018 13V7a1 1 0 00-1.447-.894l-2 1z" />
                   </svg>
                 </div>
                 <div className="text-left">
-                  <div className="text-sm font-semibold">Situation Room</div>
-                  <div className="text-xs text-blue-200">Tap to join</div>
+                  <div className="text-xs font-semibold">Situation Room</div>
+                  <div className="text-[10px] text-blue-200">Tap to join</div>
                 </div>
               </div>
-              <div className="text-xl font-bold">JOIN</div>
+              <div className="text-base font-bold">JOIN</div>
             </div>
           </button>
         </div>

@@ -10,7 +10,7 @@ import { InterceptBase, InterceptZone, Missile, ThreatTrack } from '../../shared
 
 /**
  * GBI Base Definitions
- * Fort Greely: 40 interceptors, Vandenberg: 4 interceptors
+ * Fort Greely: 40 interceptors
  */
 export const GBI_BASES: Omit<InterceptBase, 'availableInterceptors'>[] = [
   {
@@ -21,15 +21,6 @@ export const GBI_BASES: Omit<InterceptBase, 'availableInterceptors'>[] = [
     totalInterceptors: 40,
     maxRange: 3000, // km - realistic midcourse intercept range
     interceptAltitude: { min: 100, max: 2000 }, // km - exo-atmospheric
-  },
-  {
-    id: 'vandenberg',
-    name: 'Vandenberg SFB, California',
-    location: { lat: 34.75, lon: -120.5 },
-    type: 'GBI',
-    totalInterceptors: 4,
-    maxRange: 3000, // km
-    interceptAltitude: { min: 100, max: 2000 }, // km
   },
 ];
 
@@ -57,8 +48,65 @@ export function calculateGreatCircleDistance(
 }
 
 /**
- * Calculate the current position of a missile along its trajectory
+ * Convert lat/lon to 3D cartesian coordinates on a unit sphere
+ */
+function latLonToCartesian(lat: number, lon: number): { x: number; y: number; z: number } {
+  const latRad = (lat * Math.PI) / 180;
+  const lonRad = (lon * Math.PI) / 180;
+
+  return {
+    x: Math.cos(latRad) * Math.cos(lonRad),
+    y: Math.sin(latRad),
+    z: Math.cos(latRad) * Math.sin(lonRad),
+  };
+}
+
+/**
+ * Convert 3D cartesian coordinates back to lat/lon
+ */
+function cartesianToLatLon(x: number, y: number, z: number): { lat: number; lon: number } {
+  const lat = Math.asin(y) * (180 / Math.PI);
+  const lon = Math.atan2(z, x) * (180 / Math.PI);
+  return { lat, lon };
+}
+
+/**
+ * Spherical linear interpolation (SLERP) between two points on a sphere
+ * This follows the great circle path, matching the visual trajectory
+ */
+function slerp(
+  start: { x: number; y: number; z: number },
+  end: { x: number; y: number; z: number },
+  t: number
+): { x: number; y: number; z: number } {
+  // Calculate the angle between the two points
+  const dot = start.x * end.x + start.y * end.y + start.z * end.z;
+  const theta = Math.acos(Math.max(-1, Math.min(1, dot)));
+
+  // Handle edge case where points are very close or identical
+  if (theta < 0.0001) {
+    return {
+      x: start.x + (end.x - start.x) * t,
+      y: start.y + (end.y - start.y) * t,
+      z: start.z + (end.z - start.z) * t,
+    };
+  }
+
+  const sinTheta = Math.sin(theta);
+  const a = Math.sin((1 - t) * theta) / sinTheta;
+  const b = Math.sin(t * theta) / sinTheta;
+
+  return {
+    x: a * start.x + b * end.x,
+    y: a * start.y + b * end.y,
+    z: a * start.z + b * end.z,
+  };
+}
+
+/**
+ * Calculate the current position of a missile along its great circle trajectory
  * Returns estimated lat/lon based on flight time
+ * Uses spherical interpolation to match the visual arc on the globe
  */
 export function calculateMissilePosition(
   missile: Missile,
@@ -67,11 +115,15 @@ export function calculateMissilePosition(
   const flightTime = (currentTime - missile.launchedAt) / 1000; // seconds
   const progress = Math.min(flightTime / missile.totalFlightTime, 1.0);
 
-  // Simple linear interpolation (in reality, ICBMs follow ballistic arcs)
-  const lat = missile.origin.lat + (missile.target.lat - missile.origin.lat) * progress;
-  const lon = missile.origin.lon + (missile.target.lon - missile.origin.lon) * progress;
+  // Convert origin and target to 3D cartesian coordinates
+  const originCart = latLonToCartesian(missile.origin.lat, missile.origin.lon);
+  const targetCart = latLonToCartesian(missile.target.lat, missile.target.lon);
 
-  return { lat, lon };
+  // Interpolate along the great circle path using SLERP
+  const currentCart = slerp(originCart, targetCart, progress);
+
+  // Convert back to lat/lon
+  return cartesianToLatLon(currentCart.x, currentCart.y, currentCart.z);
 }
 
 /**
@@ -189,4 +241,105 @@ export function calculateInterceptTime(
   const distance = calculateGreatCircleDistance(baseLocation, interceptPoint);
   const gbiSpeed = 8; // km/s average speed
   return distance / gbiSpeed; // seconds
+}
+
+/**
+ * Calculate the intercept point where GBI and threat missile will meet
+ * This solves the pursuit problem: find a point where both arrive at the same time
+ *
+ * Returns the intercept point (lat/lon) and time to intercept (seconds)
+ */
+export function calculateInterceptRendezvous(
+  baseLocation: { lat: number; lon: number },
+  threatMissile: Missile,
+  currentTime: number
+): { interceptPoint: { lat: number; lon: number }; timeToIntercept: number } | null {
+  const GBI_SPEED = 8; // km/s
+
+  // Get threat's current progress
+  const threatFlightTime = (currentTime - threatMissile.launchedAt) / 1000;
+  const threatCurrentProgress = Math.min(threatFlightTime / threatMissile.totalFlightTime, 1.0);
+
+  // We need to find a future time T where:
+  // - Threat will be at position P at time T
+  // - GBI can reach position P in (T - now) seconds
+
+  // Iterate to find the intercept point
+  // Start by guessing the threat will be intercepted at various future times
+  const maxIterations = 20;
+  const maxFutureSeconds = threatMissile.timeToImpact; // Can't intercept after impact
+
+  let bestInterceptTime: number | null = null;
+  let bestInterceptPoint: { lat: number; lon: number } | null = null;
+  let smallestError = Infinity;
+
+  // Binary search for the intercept time
+  let lowTime = 5; // At least 5 seconds in the future
+  let highTime = Math.min(maxFutureSeconds - 10, 300); // At most 5 minutes or before impact
+
+  if (highTime <= lowTime) {
+    // Not enough time to intercept
+    return null;
+  }
+
+  for (let i = 0; i < maxIterations; i++) {
+    const testTime = (lowTime + highTime) / 2;
+
+    // Calculate where threat will be at testTime seconds from now
+    const futureProgress = Math.min(
+      (threatFlightTime + testTime) / threatMissile.totalFlightTime,
+      1.0
+    );
+
+    // Check if still in midcourse phase (5% to 90%)
+    if (futureProgress < 0.05 || futureProgress > 0.90) {
+      // Outside intercept window, adjust
+      if (futureProgress < 0.05) {
+        lowTime = testTime;
+      } else {
+        highTime = testTime;
+      }
+      continue;
+    }
+
+    // Get threat position at that future time
+    const futureTime = currentTime + (testTime * 1000);
+    const threatFuturePos = calculateMissilePosition(threatMissile, futureTime);
+
+    // Calculate how long GBI takes to reach that position
+    const gbiDistance = calculateGreatCircleDistance(baseLocation, threatFuturePos);
+    const gbiFlightTime = gbiDistance / GBI_SPEED;
+
+    // The error is the difference between when GBI arrives and when we predicted
+    const error = Math.abs(gbiFlightTime - testTime);
+
+    if (error < smallestError) {
+      smallestError = error;
+      bestInterceptTime = gbiFlightTime;
+      bestInterceptPoint = threatFuturePos;
+    }
+
+    // Adjust search range
+    if (gbiFlightTime > testTime) {
+      // GBI takes longer than predicted, need more time
+      lowTime = testTime;
+    } else {
+      // GBI arrives before predicted, need less time
+      highTime = testTime;
+    }
+
+    // Good enough convergence (within 1 second)
+    if (error < 1) {
+      break;
+    }
+  }
+
+  if (bestInterceptPoint && bestInterceptTime) {
+    return {
+      interceptPoint: bestInterceptPoint,
+      timeToIntercept: Math.round(bestInterceptTime),
+    };
+  }
+
+  return null;
 }

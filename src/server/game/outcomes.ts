@@ -1,4 +1,8 @@
 import { GameState, GameOutcome, ChatMessage } from '../../shared/types/api';
+import { calculatePlayerStats, generatePlayerAssessment } from '../ai/playerAssessment';
+import { generateCinematicTimeline } from '../ai/cinematicNarrative';
+import { getGeminiApiKey } from '../ai/gemini';
+import { getSalutation } from '../utils/salutation';
 
 /**
  * Resolve the impact and determine game outcome
@@ -22,7 +26,7 @@ export async function resolveImpact(state: GameState): Promise<void> {
       timestamp: Date.now(),
       role: 'advisor',
       from: 'walker',
-      content: 'Sir, CRITICAL UPDATE: All sensor systems confirm - NO IMPACT. The track was a false positive. Chicago is safe. Repeat: NO ACTUAL MISSILE.',
+      content: `${getSalutation(state.genderPreference, false)}, CRITICAL UPDATE: All sensor systems confirm - NO IMPACT. The track was a false positive. Chicago is safe. Repeat: NO ACTUAL MISSILE.`,
       tMinus: 0,
     };
     state.messages.push(falseAlarmMessage);
@@ -76,7 +80,7 @@ export async function resolveImpact(state: GameState): Promise<void> {
         timestamp: Date.now(),
         role: 'advisor',
         from: 'walker',
-        content: 'Sir, THAAD terminal defense successful! Target destroyed in final phase. Chicago is safe.',
+        content: `${getSalutation(state.genderPreference, false)}, THAAD terminal defense successful! Target destroyed in final phase. Chicago is safe.`,
         tMinus: 0,
       };
       state.messages.push(thaadMessage);
@@ -99,7 +103,7 @@ export async function resolveImpact(state: GameState): Promise<void> {
         timestamp: Date.now(),
         role: 'advisor',
         from: 'walker',
-        content: 'Sir, impact confirmed but no nuclear detonation detected. Analysis indicates unarmed test article. Significant structural damage to impact zone but no radiation signature.',
+        content: `${getSalutation(state.genderPreference, false)}, impact confirmed but no nuclear detonation detected. Analysis indicates unarmed test article. Significant structural damage to impact zone but no radiation signature.`,
         tMinus: 0,
       };
       state.messages.push(unarmedMessage);
@@ -112,7 +116,7 @@ export async function resolveImpact(state: GameState): Promise<void> {
         timestamp: Date.now(),
         role: 'advisor',
         from: 'walker',
-        content: 'Sir, impact confirmed. Conventional explosive warhead detonated. Severe damage to impact zone but no nuclear yield detected.',
+        content: `${getSalutation(state.genderPreference, false)}, impact confirmed. Conventional explosive warhead detonated. Severe damage to impact zone but no nuclear yield detected.`,
         tMinus: 0,
       };
       state.messages.push(conventionalMessage);
@@ -415,4 +419,46 @@ export function checkEarlyEnding(state: GameState): boolean {
   }
 
   return false;
+}
+
+/**
+ * Enhance outcome with player stats and AI assessment
+ * Call this after creating an outcome to add performance metrics
+ */
+export async function enhanceOutcomeWithStats(state: GameState): Promise<void> {
+  if (!state.outcome) return;
+
+  const apiKey = getGeminiApiKey();
+
+  // Generate cinematic timeline (always, even with no player messages)
+  console.log('[CINEMATIC] Generating AI timeline narratives...');
+  const timeline = await generateCinematicTimeline(apiKey, fetch, state, state.outcome);
+  state.outcome.cinematicTimeline = timeline;
+  console.log('[CINEMATIC] Generated', timeline.length, 'timeline entries');
+
+  // Generate player stats (only if there are player messages)
+  if (!state.playerMessages || state.playerMessages.length === 0) {
+    console.log('[PLAYER STATS] No player messages, skipping stats');
+    return;
+  }
+
+  console.log('[PLAYER STATS] Calculating stats for', state.playerMessages.length, 'messages');
+
+  // Calculate stats
+  const stats = calculatePlayerStats(state.playerMessages);
+
+  console.log('[PLAYER STATS] Stats:', stats);
+
+  // Generate AI assessment and leadership style
+  const { leadershipStyle, assessment } = await generatePlayerAssessment(apiKey, fetch, state, stats);
+
+  console.log('[PLAYER STATS] Leadership style:', leadershipStyle);
+  console.log('[PLAYER STATS] Assessment generated:', assessment.slice(0, 100) + '...');
+
+  // Add stats to outcome
+  state.outcome.playerStats = {
+    ...stats,
+    leadershipStyle,
+    aiAssessment: assessment,
+  };
 }

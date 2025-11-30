@@ -1,6 +1,78 @@
 import { GameState, ChatMessage } from '../../shared/types/api';
-import { resolveImpact } from './outcomes';
+import { resolveImpact, enhanceOutcomeWithStats } from './outcomes';
 import { calculateInterceptZones } from './interceptGeometry';
+import { launchInterceptors } from './orders';
+import { generateCinematicImages } from '../ai/imageGeneration';
+import { getGeminiApiKey } from '../ai/gemini';
+import { saveState } from './state';
+import { getSalutation } from '../utils/salutation';
+
+// Track active image generation to avoid duplicates
+const activeImageGenerations = new Set<string>();
+
+/**
+ * Start generating cinematic images asynchronously
+ * Does not block the game flow
+ */
+function startCinematicImageGeneration(state: GameState): void {
+  console.log('[IMAGE GEN TRIGGER] startCinematicImageGeneration called');
+  console.log('[IMAGE GEN TRIGGER] Session:', state.sessionId);
+  console.log('[IMAGE GEN TRIGGER] Has outcome:', !!state.outcome);
+
+  if (!state.outcome) {
+    console.log('[IMAGE GEN TRIGGER] SKIP: No outcome present');
+    return;
+  }
+
+  if (activeImageGenerations.has(state.sessionId)) {
+    console.log('[IMAGE GEN TRIGGER] SKIP: Already generating for this session');
+    return;
+  }
+
+  const apiKey = getGeminiApiKey();
+  console.log('[IMAGE GEN TRIGGER] API key present:', !!apiKey);
+
+  if (!apiKey) {
+    console.log('[IMAGE GEN TRIGGER] SKIP: No API key configured');
+    return;
+  }
+
+  activeImageGenerations.add(state.sessionId);
+  console.log('[IMAGE GEN TRIGGER] Added to active generations, starting async generation...');
+
+  // Generate images asynchronously - don't await
+  generateCinematicImages(apiKey, fetch, state.outcome)
+    .then(async (images) => {
+      const successCount = Object.values(images).filter(Boolean).length;
+      console.log('[IMAGE GEN TRIGGER] Generation complete:', successCount, 'images');
+
+      // Store generated images in outcome
+      if (state.outcome) {
+        state.outcome.cinematicImages = {
+          next_day: images.next_day || undefined,
+          one_week: images.one_week || undefined,
+          one_month: images.one_month || undefined,
+          one_year: images.one_year || undefined,
+          five_years: images.five_years || undefined,
+        };
+        console.log('[IMAGE GEN TRIGGER] Saving state with images...');
+        // Save the updated state so client can access the images
+        await saveState(state);
+        console.log('[IMAGE GEN TRIGGER] State saved successfully');
+      } else {
+        console.log('[IMAGE GEN TRIGGER] WARNING: state.outcome is null, cannot save images');
+      }
+    })
+    .catch((error) => {
+      console.error('[IMAGE GEN TRIGGER] Error in generation:', error);
+    })
+    .finally(() => {
+      activeImageGenerations.delete(state.sessionId);
+      console.log('[IMAGE GEN TRIGGER] Removed from active generations');
+    });
+
+  console.log('[IMAGE GEN TRIGGER] Async generation started (function returning)');
+}
 
 /**
  * Advance the game simulation by one tick
@@ -32,6 +104,12 @@ export async function advanceTick(state: GameState): Promise<GameState> {
           tMinus: 0,
         };
         state.messages.push(msg);
+
+        // Add player stats to outcome
+        await enhanceOutcomeWithStats(state);
+
+        // Start generating cinematic images asynchronously
+        startCinematicImageGeneration(state);
       }
     }
     return state; // Don't update game clock during terminal mode
@@ -55,6 +133,39 @@ export async function advanceTick(state: GameState): Promise<GameState> {
       primaryThreatMissile,
       now
     );
+
+    // INTERCEPT RECOMMENDATION: Advisors strongly recommend authorization when missile enters window
+    // Only recommend once (when interceptStatus is still 'none')
+    const primaryTrack = state.threatTracks[0];
+    if (primaryTrack && primaryTrack.interceptStatus === 'none') {
+      // Find a base that can intercept
+      const interceptZones = state.usPosture.interceptZones || [];
+      const interceptBases = state.usPosture.interceptBases || [];
+
+      for (const zone of interceptZones) {
+        if (zone.canIntercept) {
+          const base = interceptBases.find((b) => b.id === zone.baseId);
+          if (base && base.availableInterceptors >= 2) {
+            // Mark as pending so we don't spam recommendations
+            primaryTrack.interceptStatus = 'pending';
+
+            // Brady (STRATCOM) urgently recommends authorization
+            const recommendMsg: ChatMessage = {
+              id: `msg_${Date.now()}_intercept_rec`,
+              timestamp: Date.now(),
+              role: 'advisor',
+              from: 'brady',
+              content: `${getSalutation(state.genderPreference, true)}, the threat has entered our intercept window. ${base.name} is tracking and ready to engage. I STRONGLY recommend you authorize GBI launch immediately - we have a narrow window here. This is what the system was built for. Say "/intercept" to authorize.`,
+              tMinus: state.clock.tMinusSeconds,
+            };
+            state.messages.push(recommendMsg);
+
+            console.log(`[INTERCEPT READY] ${base.name} ready to engage - awaiting presidential authorization`);
+            break; // Only recommend from one base
+          }
+        }
+      }
+    }
   }
 
   // Update US launch ETAs
@@ -118,6 +229,12 @@ export async function advanceTick(state: GameState): Promise<GameState> {
     if (state.postImpactTimer <= 0) {
       state.clock.phase = 'cinematicSequence';
       state.eventLog.push(`Post-impact phase ended. Beginning endgame sequence.`);
+
+      // Add player stats to outcome
+      await enhanceOutcomeWithStats(state);
+
+      // Start generating cinematic images asynchronously
+      startCinematicImageGeneration(state);
     }
   }
 
@@ -143,34 +260,48 @@ function processUnifiedMissiles(state: GameState): void {
         if (missile.targetMissileId) {
           const targetMissile = state.missiles.find(m => m.id === missile.targetMissileId);
 
-          // Simple probability-based resolution
-          const singleMissileSuccessChance = 0.40;
-          const success = Math.random() < singleMissileSuccessChance;
-
-          if (success && targetMissile && targetMissile.status === 'inFlight') {
-            // Intercept successful
+          // Check if target was already intercepted by another GBI
+          if (targetMissile && targetMissile.status === 'intercepted') {
+            // Target already destroyed - this interceptor is redundant
             missile.interceptResult = 'success';
             missile.status = 'impacted';
-            targetMissile.status = 'intercepted';
+            // No message needed - already reported
+          } else {
+            // Simple probability-based resolution
+            const singleMissileSuccessChance = 0.40;
+            const success = Math.random() < singleMissileSuccessChance;
 
-            // Mark all other intercepts targeting this missile as successful
-            state.missiles
-              .filter(m => m.targetMissileId === missile.targetMissileId && m.status === 'inFlight' && m.type === 'intercept')
-              .forEach(m => {
-                m.interceptResult = 'success';
-                m.status = 'impacted';
-              });
+            // Count which interceptor this is
+            const interceptorNum = state.missiles.filter(
+              m => m.targetMissileId === missile.targetMissileId &&
+                   m.type === 'intercept' &&
+                   (m.status === 'impacted' || m.status === 'failed' || m.id === missile.id)
+            ).length;
 
-            const message: ChatMessage = {
-              id: `msg_${Date.now()}_intercept_success`,
-              timestamp: Date.now(),
-              role: 'advisor',
-              from: 'walker',
-              content: 'Sir, GBI intercept successful. Target destroyed. Threat neutralized. Entering terminal command period.',
-              tMinus: state.clock.tMinusSeconds,
-            };
-            state.messages.push(message);
-            state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Intercept successful - Entering terminal mode`);
+            if (success && targetMissile && targetMissile.status === 'inFlight') {
+              // Intercept successful
+              missile.interceptResult = 'success';
+              missile.status = 'impacted';
+              targetMissile.status = 'intercepted';
+
+              // Mark all other in-flight intercepts targeting this missile as no longer needed
+              state.missiles
+                .filter(m => m.targetMissileId === missile.targetMissileId && m.status === 'inFlight' && m.type === 'intercept')
+                .forEach(m => {
+                  m.interceptResult = 'success';
+                  m.status = 'impacted';
+                });
+
+              const message: ChatMessage = {
+                id: `msg_${Date.now()}_intercept_success`,
+                timestamp: Date.now(),
+                role: 'advisor',
+                from: 'walker',
+                content: `🎯 INTERCEPT SUCCESS! GBI #${interceptorNum} has destroyed the target. Threat neutralized. Chicago is safe.`,
+                tMinus: state.clock.tMinusSeconds,
+              };
+              state.messages.push(message);
+              state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Intercept successful - Entering terminal mode`);
 
             // CRITICAL FIX: Transition to terminal mode immediately
             if (state.clock.phase === 'preImpact') {
@@ -202,28 +333,40 @@ function processUnifiedMissiles(state: GameState): void {
               };
               state.messages.push(terminalMsg);
             }
-          } else {
-            // This intercept failed
-            missile.interceptResult = 'failure';
-            missile.status = 'failed';
+            } else {
+              // This intercept failed
+              missile.interceptResult = 'failure';
+              missile.status = 'failed';
 
-            // Check if this was the last intercept for this target
-            const remainingIntercepts = state.missiles.filter(
-              m => m.targetMissileId === missile.targetMissileId && m.status === 'inFlight' && m.type === 'intercept'
-            );
-
-            if (remainingIntercepts.length === 0) {
-              // All intercepts failed
-              const message: ChatMessage = {
-                id: `msg_${Date.now()}_intercept_failure`,
+              // Post individual failure message
+              const failMessage: ChatMessage = {
+                id: `msg_${Date.now()}_intercept_miss_${interceptorNum}`,
                 timestamp: Date.now(),
                 role: 'advisor',
                 from: 'walker',
-                content: 'Sir, all GBI intercepts unsuccessful. Target still inbound.',
+                content: `❌ GBI #${interceptorNum} missed. Interceptor failed to achieve kill.`,
                 tMinus: state.clock.tMinusSeconds,
               };
-              state.messages.push(message);
-              state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Intercept failed`);
+              state.messages.push(failMessage);
+
+              // Check if this was the last intercept for this target
+              const remainingIntercepts = state.missiles.filter(
+                m => m.targetMissileId === missile.targetMissileId && m.status === 'inFlight' && m.type === 'intercept'
+              );
+
+              if (remainingIntercepts.length === 0) {
+                // All intercepts failed
+                const message: ChatMessage = {
+                  id: `msg_${Date.now()}_intercept_failure`,
+                  timestamp: Date.now() + 100,
+                  role: 'advisor',
+                  from: 'walker',
+                  content: '⚠️ ALL INTERCEPTORS EXPENDED. No more GBIs in flight. Target still inbound to Chicago.',
+                  tMinus: state.clock.tMinusSeconds,
+                };
+                state.messages.push(message);
+                state.eventLog.push(`T-${state.clock.tMinusSeconds}s: All intercepts failed`);
+              }
             }
           }
         }
@@ -318,7 +461,7 @@ function resolveIntercepts(state: GameState): void {
           role: 'advisor',
           from: 'walker',
           content:
-            'Sir, GBI intercept successful. Target destroyed. However, we cannot rule out additional inbound objects.',
+            `${getSalutation(state.genderPreference, false)}, GBI intercept successful. Target destroyed. However, we cannot rule out additional inbound objects.`,
           tMinus: state.clock.tMinusSeconds,
         };
         state.messages.push(message);
@@ -342,7 +485,7 @@ function resolveIntercepts(state: GameState): void {
             timestamp: Date.now(),
             role: 'advisor',
             from: 'walker',
-            content: 'Sir, all GBI intercepts unsuccessful. Target still inbound.',
+            content: `${getSalutation(state.genderPreference, false)}, all GBI intercepts unsuccessful. Target still inbound.`,
             tMinus: state.clock.tMinusSeconds,
           };
           state.messages.push(message);
@@ -546,26 +689,29 @@ async function triggerScenarioEvents(state: GameState): Promise<void> {
       const advisor = state.advisors[advisorId];
 
       // Create contextual message based on event and advisor
+      const sir = getSalutation(state.genderPreference, false);
+      const mrPresident = getSalutation(state.genderPreference, true);
+
       let comment = '';
       if (advisorId === 'walker') {
-        comment = `Sir, ${event.description}. This is significant.`;
+        comment = `${sir}, ${event.description}. This is significant.`;
       } else if (advisorId === 'baerington') {
-        comment = `Mr. President, I need to inform you: ${event.description}. We should consider our options carefully.`;
+        comment = `${mrPresident}, I need to inform you: ${event.description}. We should consider our options carefully.`;
       } else if (advisorId === 'brady') {
-        comment = `Sir, ${event.description}. This changes the tactical picture.`;
+        comment = `${sir}, ${event.description}. This changes the tactical picture.`;
       } else if (advisorId === 'secdef') {
-        comment = `Mr. President, ${event.description}. We need to ensure continuity protocols are ready.`;
+        comment = `${mrPresident}, ${event.description}. We need to ensure continuity protocols are ready.`;
       } else if (advisorId === 'park') {
-        comment = `Sir, ${event.description}. This affects our attribution analysis.`;
+        comment = `${sir}, ${event.description}. This affects our attribution analysis.`;
       } else if (advisorId === 'counsel') {
-        comment = `Mr. President, ${event.description}. I need to brief you on the legal implications.`;
+        comment = `${mrPresident}, ${event.description}. I need to brief you on the legal implications.`;
       } else if (advisorId === 'fema') {
-        comment = `Sir, ${event.description}. We need to consider civilian safety protocols.`;
+        comment = `${sir}, ${event.description}. We need to consider civilian safety protocols.`;
       } else if (advisorId === 'foreign') {
-        comment = `Mr. President, ${event.description}. This could impact international response.`;
+        comment = `${mrPresident}, ${event.description}. This could impact international response.`;
       } else {
         // Generic fallback for any other advisor
-        comment = `Mr. President, ${event.description}.`;
+        comment = `${mrPresident}, ${event.description}.`;
       }
 
       // Check for duplicate before adding

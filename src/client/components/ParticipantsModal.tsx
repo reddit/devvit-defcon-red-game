@@ -5,13 +5,26 @@ interface ParticipantsModalProps {
   onClose: () => void;
 }
 
-export function ParticipantsModal({ advisors, onClose }: ParticipantsModalProps) {
-  // Core advisors always in the room from the start
-  const coreAdvisorIds = ['walker', 'baerington', 'brady'];
+// Map advisor IDs to their specialty tags
+const specialtyTags: Record<string, string> = {
+  walker: 'TACTICAL',
+  baerington: 'DIPLOMATIC',
+  brady: 'STRATCOM',
+  secdef: 'CONTINUITY',
+  cjcs: 'JOINT CHIEFS',
+  dni: 'INTEL',
+  park: 'CYBER',
+  counsel: 'LEGAL',
+  fema: 'CIVILIAN',
+  foreign: 'INTL',
+};
 
+export function ParticipantsModal({ advisors, onClose }: ParticipantsModalProps) {
   const advisorList = Object.values(advisors);
-  const coreAdvisors = advisorList.filter(a => coreAdvisorIds.includes(a.id));
-  const additionalAdvisors = advisorList.filter(a => !coreAdvisorIds.includes(a.id));
+
+  // Split by actual inMeeting status from game state
+  const inCallAdvisors = advisorList.filter(a => a.inMeeting && a.alive);
+  const availableAdvisors = advisorList.filter(a => !a.inMeeting && a.alive);
 
   return (
     <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-2">
@@ -43,36 +56,38 @@ export function ParticipantsModal({ advisors, onClose }: ParticipantsModalProps)
             </div>
           </div>
 
-          {/* Core Advisors */}
-          <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-2 mb-1">
-            Core Team
-          </div>
-          {coreAdvisors.map((advisor) => (
-            <div
-              key={advisor.id}
-              className="bg-slate-800 rounded p-2 border border-slate-700"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium text-white truncate">{advisor.name}</div>
-                  <div className="text-xs text-slate-400 truncate">{advisor.role}</div>
-                </div>
-                <div className="px-1.5 py-0.5 bg-slate-700/50 rounded text-xs text-slate-300 font-medium whitespace-nowrap">
-                  {advisor.id === 'walker' && 'TACTICAL'}
-                  {advisor.id === 'baerington' && 'DIPLOMATIC'}
-                  {advisor.id === 'brady' && 'MILITARY'}
-                </div>
+          {/* Advisors In Call */}
+          {inCallAdvisors.length > 0 && (
+            <>
+              <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-2 mb-1">
+                In Call ({inCallAdvisors.length})
               </div>
-            </div>
-          ))}
+              {inCallAdvisors.map((advisor) => (
+                <div
+                  key={advisor.id}
+                  className="bg-slate-800 rounded p-2 border border-slate-700"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium text-white truncate">{advisor.name}</div>
+                      <div className="text-xs text-slate-400 truncate">{advisor.role}</div>
+                    </div>
+                    <div className="px-1.5 py-0.5 bg-slate-700/50 rounded text-xs text-slate-300 font-medium whitespace-nowrap">
+                      {specialtyTags[advisor.id] || 'ADVISOR'}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
 
-          {/* Additional Advisors */}
-          {additionalAdvisors.length > 0 && (
+          {/* Available Advisors */}
+          {availableAdvisors.length > 0 && (
             <>
               <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mt-3 mb-1">
-                Available (Call to join)
+                Available (Type @name to summon)
               </div>
-              {additionalAdvisors.map((advisor) => (
+              {availableAdvisors.map((advisor) => (
                 <div
                   key={advisor.id}
                   className="bg-slate-800/50 rounded p-2 border border-slate-700/50"
@@ -83,11 +98,7 @@ export function ParticipantsModal({ advisors, onClose }: ParticipantsModalProps)
                       <div className="text-xs text-slate-500 truncate">{advisor.role}</div>
                     </div>
                     <div className="px-1.5 py-0.5 bg-slate-700/30 rounded text-xs text-slate-400 font-medium whitespace-nowrap">
-                      {advisor.id === 'secdef' && 'CONTINUITY'}
-                      {advisor.id === 'park' && 'CYBER'}
-                      {advisor.id === 'counsel' && 'LEGAL'}
-                      {advisor.id === 'fema' && 'CIVILIAN'}
-                      {advisor.id === 'foreign' && 'INTL'}
+                      {specialtyTags[advisor.id] || 'ADVISOR'}
                     </div>
                   </div>
                 </div>
@@ -99,7 +110,7 @@ export function ParticipantsModal({ advisors, onClose }: ParticipantsModalProps)
         {/* Footer */}
         <div className="border-t border-slate-700 p-2 bg-slate-800/50 flex-shrink-0">
           <p className="text-xs text-slate-400 text-center">
-            Ask for advisors to join when needed
+            Use @mentions to bring advisors into the call
           </p>
         </div>
       </div>

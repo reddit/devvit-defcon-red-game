@@ -15,6 +15,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         config: resolve(__dirname, 'config.html'),
+        scenarioBriefing: resolve(__dirname, 'scenarioBriefing.html'),
         game: resolve(__dirname, 'game.html'),
       },
       output: {

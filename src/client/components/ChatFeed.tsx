@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChatMessage } from '../../shared/types/api';
+import { ChatMessage, Advisor } from '../../shared/types/api';
 import { TypingIndicator } from './TypingIndicator';
 
 interface ChatFeedProps {
   messages: ChatMessage[];
+  advisors: Record<string, Advisor>;
   isTyping?: boolean;
 }
 
-export function ChatFeed({ messages, isTyping }: ChatFeedProps) {
+export function ChatFeed({ messages, advisors, isTyping }: ChatFeedProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const prevMessageCountRef = useRef(messages.length);
@@ -81,24 +82,18 @@ export function ChatFeed({ messages, isTyping }: ChatFeedProps) {
     }
 
     if (role === 'advisor') {
-      const advisorNames: Record<string, string> = {
-        walker: 'Capt. Walker',
-        baerington: 'Baerington',
-        brady: 'Gen. Brady',
-        secdef: 'SecDef Hayes',
-        park: 'Dir. Park',
-        counsel: 'Counsel Chen',
-        fema: 'FEMA Martinez',
-        foreign: 'Foreign Contact',
-      };
+      // Get advisor name from game state
+      const advisor = from ? advisors[from] : null;
+      const advisorName = advisor ? advisor.name : 'Advisor';
+
       return {
         containerClass: 'justify-start',
         bubbleClass: isHotlineMessage
           ? 'bg-slate-700 text-slate-100 border-l-4'
           : 'bg-slate-700 text-slate-100',
         label: isHotlineMessage
-          ? `${getHotlineFlag(hotlineCountry)} ${advisorNames[from || ''] || 'Advisor'}`
-          : advisorNames[from || ''] || 'Advisor',
+          ? `${getHotlineFlag(hotlineCountry)} ${advisorName}`
+          : advisorName,
         borderColor: isHotlineMessage ? getHotlineBorderColor(hotlineCountry) : undefined,
       };
     }

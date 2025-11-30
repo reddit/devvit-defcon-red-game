@@ -5,7 +5,17 @@
     "dir": "dist/client",
     "entrypoints": {
       "default": {
+        "entry": "scenarioBriefing.html",
+        "height": "regular",
+        "inline": true
+      },
+      "config": {
         "entry": "config.html",
+        "height": "regular",
+        "inline": true
+      },
+      "scenarioBriefing": {
+        "entry": "scenarioBriefing.html",
         "height": "regular",
         "inline": true
       },
@@ -34,16 +44,74 @@
   "menu": {
     "items": [
       {
-        "label": "Create a new post",
-        "description": "defcon-red",
+        "label": "Create 5-min Crisis",
+        "description": "Create a rapid crisis scenario (5 minutes)",
         "location": "subreddit",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/post-create"
+        "endpoint": "/internal/menu/post-create-5min"
+      },
+      {
+        "label": "Create 10-min Crisis",
+        "description": "Create a standard scenario (10 minutes)",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-create-10min"
+      },
+      {
+        "label": "Create 15-min Crisis",
+        "description": "Create an extended scenario (15 minutes)",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-create-15min"
+      },
+      {
+        "label": "Create 20-min Crisis",
+        "description": "Create a full analysis scenario (20 minutes)",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-create-20min"
+      },
+      {
+        "label": "Create Crisis (Select Scenario)",
+        "description": "Create a crisis with a specific scenario",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-create-custom"
+      },
+      {
+        "label": "Start Daily Scheduler",
+        "description": "Start automatic daily crisis posts",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/scheduler-start"
+      },
+      {
+        "label": "Stop Daily Scheduler",
+        "description": "Stop automatic daily crisis posts",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/scheduler-stop"
+      },
+      {
+        "label": "Scheduler Status",
+        "description": "View scheduler status and next post time",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/scheduler-status"
       }
     ]
   },
   "triggers": {
     "onAppInstall": "/internal/on-app-install"
+  },
+  "scheduler": {
+    "jobs": [
+      {
+        "name": "daily-crisis-post",
+        "endpoint": "/internal/scheduler/daily-crisis",
+        "schedule": "0 0 * * *"
+      }
+    ]
   },
   "dev": {
     "subreddit": "defcon_red_dev"

@@ -55,7 +55,7 @@ export function HotlinePanel({ sessionId, activeHotlines, tMinusSeconds, onClose
       const data = await response.json();
 
       if (data.success) {
-        setResult('Message sent');
+        // setResult('Message sent');
         setMessage('');
       } else {
         setResult(data.message || 'Failed to send message');
@@ -94,16 +94,16 @@ export function HotlinePanel({ sessionId, activeHotlines, tMinusSeconds, onClose
   }
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-gray-900 border border-gray-700 rounded-lg w-full max-w-4xl h-[80vh] flex flex-col">
+    <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center md:p-4">
+      <div className="bg-gray-900 border border-gray-700 md:rounded-lg w-full md:max-w-4xl h-full md:h-[80vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-gray-700">
-          <h2 className="text-xl font-bold text-red-500">International Hotlines</h2>
+          <h2 className="text-xl font-bold text-red-500">Hotlines</h2>
           <button
             onClick={onClose}
             className="px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded text-white text-sm"
           >
-            Close (ESC)
+            Close
           </button>
         </div>
 
@@ -180,25 +180,25 @@ export function HotlinePanel({ sessionId, activeHotlines, tMinusSeconds, onClose
               {result}
             </div>
           )}
-          <div className="flex gap-2">
-            <textarea
+          <div className="flex gap-2 items-end">
+            <input
+              type="text"
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               onKeyPress={handleKeyPress}
-              placeholder={`Type message to ${selectedCountry}... (Enter to send, Shift+Enter for new line)`}
-              className="flex-1 bg-gray-800 border border-gray-700 rounded px-3 py-2 text-white placeholder-gray-500 resize-none focus:outline-none focus:border-gray-600"
-              rows={3}
+              placeholder={`Type message to ${selectedCountry}...`}
+              className="flex-1 bg-gray-800 border border-gray-700 rounded px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-gray-600"
               disabled={sending}
             />
             <button
               onClick={sendMessage}
               disabled={!message.trim() || sending}
-              className="px-6 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:text-gray-500 rounded text-white font-semibold transition-colors"
+              className="px-6 py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:text-gray-500 rounded text-white font-semibold transition-colors text-sm"
               style={{
                 backgroundColor: message.trim() && !sending ? COUNTRY_COLORS[selectedCountry] : undefined,
               }}
             >
-              {sending ? 'Sending...' : `Send to ${COUNTRY_FLAGS[selectedCountry]} ${selectedCountry}`}
+              {sending ? 'Sending...' : `Send`}
             </button>
           </div>
           <p className="text-xs text-gray-500 mt-2">

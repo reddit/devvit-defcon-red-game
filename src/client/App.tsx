@@ -8,6 +8,8 @@ import { GameOutcome } from './components/GameOutcome';
 import { DebugPanel } from './components/DebugPanel';
 import { HotlinePanel } from './components/HotlinePanel';
 import { EndgameCinematic } from './components/EndgameCinematic';
+import { FastForwardModal } from './components/FastForwardModal';
+import { SettingsModal } from './components/SettingsModal';
 import { useAudio } from './hooks/useAudio';
 
 export const App = () => {
@@ -18,17 +20,48 @@ export const App = () => {
   const [gameStarted, setGameStarted] = useState(false);
   const [showDebug, setShowDebug] = useState(false);
   const [showHotline, setShowHotline] = useState(false);
-  const [mapCollapsed, setMapCollapsed] = useState(false);
+  const [showFastForward, setShowFastForward] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showOutcomeModal, setShowOutcomeModal] = useState(false);
+  const [mapCollapsed, setMapCollapsed] = useState(true); // Default to chat on small screens
   const [isTyping, setIsTyping] = useState(false);
   const previousMessageCount = useRef<number>(0);
   const [expectedResponseCount, setExpectedResponseCount] = useState<number>(0);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
+  const [pendingChatInput, setPendingChatInput] = useState<string>('');
+  const [isMobile, setIsMobile] = useState<boolean>(window.innerWidth < 768); // md breakpoint
+
+  // Client-side countdown timer that ticks independently
+  const [localCountdown, setLocalCountdown] = useState<number>(1200);
+  const lastSyncedServerTime = useRef<number>(1200);
 
   // Audio system
   const { isMuted, toggleMute, playNotification } = useAudio();
 
   // Get username from Reddit context
   const username = context.userId || 'anonymous';
+  const userDisplayName = context.username;
+
+  // Detect screen size changes
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobile(window.innerWidth < 768);
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Client-side countdown ticker - runs independently every second
+  useEffect(() => {
+    if (!gameStarted || localCountdown <= 0) return;
+
+    const countdownInterval = setInterval(() => {
+      setLocalCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+
+    return () => clearInterval(countdownInterval);
+  }, [gameStarted, localCountdown]);
 
   // Poll for state updates every second
   useEffect(() => {
@@ -39,6 +72,15 @@ export const App = () => {
         const response = await fetch(`/api/game/status?sessionId=${sessionId}`);
         if (response.ok) {
           const data = await response.json();
+
+          // Sync local countdown with server if drift is significant (>2 seconds)
+          const serverTime = data.state.clock.tMinusSeconds;
+          const drift = Math.abs(serverTime - localCountdown);
+
+          if (drift > 2 || lastSyncedServerTime.current !== serverTime) {
+            setLocalCountdown(serverTime);
+            lastSyncedServerTime.current = serverTime;
+          }
 
           // Preserve optimistic messages until real messages arrive
           setGameState((prevState) => {
@@ -88,6 +130,11 @@ export const App = () => {
   useEffect(() => {
     if (!gameState) return;
 
+    // If no conversation is being tracked, nothing to do
+    if (!currentConversationId || expectedResponseCount === 0) {
+      return;
+    }
+
     // Count advisor messages in the current conversation
     const currentConversationMessages = gameState.messages.filter(
       (m) => m.role === 'advisor' && m.conversationId === currentConversationId
@@ -95,22 +142,37 @@ export const App = () => {
 
     const currentMessageCount = currentConversationMessages.length;
 
-    if (previousMessageCount.current > 0 && currentMessageCount > previousMessageCount.current) {
+    // Play notification for new messages
+    if (currentMessageCount > previousMessageCount.current) {
       playNotification();
 
-      // Clear typing indicator ONLY when all expected responses have arrived
-      if (expectedResponseCount > 0 && currentMessageCount >= expectedResponseCount) {
+      // Clear typing indicator when all expected responses have arrived
+      if (currentMessageCount >= expectedResponseCount) {
         console.log(`[TYPING] All ${expectedResponseCount} responses received, clearing typing indicator`);
         setIsTyping(false);
         setExpectedResponseCount(0);
         setCurrentConversationId(null);
       } else {
-        console.log(`[TYPING] ${currentMessageCount}/${expectedResponseCount} responses received, keeping typing indicator active`);
+        console.log(`[TYPING] ${currentMessageCount}/${expectedResponseCount} responses received`);
       }
     }
 
     previousMessageCount.current = currentMessageCount;
   }, [gameState, playNotification, expectedResponseCount, currentConversationId]);
+
+  // Fallback: Clear typing indicator after 30 seconds if it's still showing
+  useEffect(() => {
+    if (!isTyping) return;
+
+    const timeout = setTimeout(() => {
+      console.log('[TYPING] Timeout - clearing typing indicator after 30 seconds');
+      setIsTyping(false);
+      setExpectedResponseCount(0);
+      setCurrentConversationId(null);
+    }, 30000);
+
+    return () => clearTimeout(timeout);
+  }, [isTyping]);
 
   // Auto-start game with configured time and scenario from postData
   useEffect(() => {
@@ -121,13 +183,13 @@ export const App = () => {
 
       const configuredTime = typeof context.postData?.configuredTime === 'number'
         ? context.postData.configuredTime
-        : 20; // default 20 minutes
+        : 31; // default 31 minutes (realistic ICBM flight time)
 
       const scenarioId = typeof context.postData?.scenarioId === 'string'
         ? context.postData.scenarioId
         : undefined; // Let backend pick default if not provided
 
-      console.log('App.tsx - Starting game with time:', configuredTime, 'scenarioId:', scenarioId);
+      console.log('App.tsx - Starting game with time:', configuredTime);
       handleStartGame(configuredTime, scenarioId);
       setGameStarted(true);
     }
@@ -139,7 +201,9 @@ export const App = () => {
       if (e.key === '`') {
         setShowDebug((prev) => !prev);
       } else if (e.key === 'Escape') {
-        if (showHotline) {
+        if (showFastForward) {
+          setShowFastForward(false);
+        } else if (showHotline) {
           setShowHotline(false);
         } else if (showDebug) {
           setShowDebug(false);
@@ -149,7 +213,7 @@ export const App = () => {
 
     window.addEventListener('keydown', handleKeyPress);
     return () => window.removeEventListener('keydown', handleKeyPress);
-  }, [showDebug, showHotline]);
+  }, [showDebug, showHotline, showFastForward]);
 
   // Start new game
   const handleStartGame = async (timeMinutes: number, scenarioId?: string) => {
@@ -190,6 +254,14 @@ export const App = () => {
 
     console.log('Sending chat message:', { sessionId, question });
 
+    // Cancel any ongoing conversation - reset tracking state
+    if (isTyping || expectedResponseCount > 0) {
+      console.log('[TYPING] Interrupting previous conversation');
+    }
+    setExpectedResponseCount(0);
+    setCurrentConversationId(null);
+    previousMessageCount.current = 0;
+
     // Optimistic UI update - add player message immediately
     const optimisticMessage: ChatMessage = {
       id: `msg_optimistic_${Date.now()}`,
@@ -228,18 +300,18 @@ export const App = () => {
         console.log('Chat response data:', data);
 
         // Track expected response count and conversation ID for typing indicator
-        if (data.expectedResponseCount) {
+        if (data.expectedResponseCount && data.expectedResponseCount > 0) {
           setExpectedResponseCount(data.expectedResponseCount);
+          setCurrentConversationId(data.message?.conversationId || null);
           console.log(`[TYPING] Expecting ${data.expectedResponseCount} advisor responses`);
+        } else {
+          // No advisor responses expected (e.g., command was executed immediately)
+          // Clear typing indicator
+          console.log('[TYPING] No advisor responses expected, clearing typing indicator');
+          setIsTyping(false);
+          setExpectedResponseCount(0);
+          setCurrentConversationId(null);
         }
-
-        // Get conversation ID from first response
-        if (data.message?.conversationId) {
-          setCurrentConversationId(data.message.conversationId);
-        }
-
-        // Reset message count tracker for new conversation
-        previousMessageCount.current = 0;
 
         // State will be updated by polling - it will replace the optimistic message
       } else {
@@ -273,16 +345,46 @@ export const App = () => {
     }
   };
 
+  // Close outcome modal
+  const handleCloseOutcome = () => {
+    setShowOutcomeModal(false);
+  };
+
+  // Share results as Reddit comment
+  const handleShare = async (comment: string) => {
+    try {
+      const response = await fetch('/api/game/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ comment }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to post comment');
+      }
+
+      const data = await response.json();
+      console.log('[SHARE] Comment posted:', data.commentId);
+
+      // Show success message
+      alert('Results shared! Your comment has been posted.');
+    } catch (err) {
+      console.error('[SHARE] Error:', err);
+      alert('Failed to share results. Please try again.');
+    }
+  };
+
   // Restart game
   const handleRestart = async () => {
     setSessionId(null);
     setGameState(null);
     setError(null);
+    setShowOutcomeModal(false);
 
     // Start a new game with the configured time
     const configuredTime = typeof context.postData?.configuredTime === 'number'
       ? context.postData.configuredTime
-      : 20; // default 20 minutes
+      : 31; // default 31 minutes (realistic ICBM flight time)
 
     await handleStartGame(configuredTime);
     setGameStarted(true);
@@ -300,10 +402,9 @@ export const App = () => {
     );
   }
 
-  const showOutcome = gameState.clock.phase === 'ended' && gameState.outcome;
   const showCinematic = gameState.clock.phase === 'cinematicSequence' && gameState.outcome;
 
-  // Handle cinematic completion - transition to ended phase
+  // Handle cinematic completion - show outcome modal
   const handleCinematicComplete = async () => {
     if (!sessionId) return;
 
@@ -314,6 +415,10 @@ export const App = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId }),
       });
+
+      // Show the outcome modal
+      setShowOutcomeModal(true);
+
       // State will be updated by polling
     } catch (err) {
       console.error('Error completing cinematic:', err);
@@ -335,57 +440,58 @@ export const App = () => {
           }
         }
       `}</style>
-      {/* Main content - map and chat side by side */}
-      <div className="flex-1 flex flex-col md:flex-row min-h-0">
-        {/* Globe - 60% width on desktop, collapsible on mobile */}
+      {/* Main content - map and chat */}
+      <div className="flex-1 flex min-h-0 relative">
+        {/* Globe - slides in from left on mobile, side by side on desktop */}
         {gameState.threatTracks[0] && (
           <div
-            className={`md:w-3/5 relative overflow-hidden transition-all duration-500 ease-in-out ${
-              mapCollapsed
-                ? 'max-h-0 opacity-0 md:max-h-full md:opacity-100 md:flex md:p-2'
-                : 'flex-1 max-h-screen opacity-100 p-2'
-            }`}
-            style={{
-              transform: mapCollapsed ? 'translateY(-20px)' : 'translateY(0)',
-              transition: 'all 0.5s ease-in-out'
-            }}
+            className={`absolute md:relative inset-y-0 left-0 w-full md:w-3/5 bg-slate-950 z-20 md:z-auto transition-transform duration-300 ease-in-out ${
+              isMobile && mapCollapsed ? '-translate-x-full' : 'translate-x-0'
+            } ${!isMobile && 'flex p-2'}`}
           >
             {/* Control buttons - top left */}
-            {!mapCollapsed && (
+            {(!mapCollapsed || !isMobile) && (
               <div className="absolute top-4 left-4 z-10 flex gap-2">
-                {/* Minimize button - visible on mobile/tablet */}
-                <button
-                  onClick={() => setMapCollapsed(true)}
-                  className="md:hidden bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
-                  title="Minimize map"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
+                {/* Hide map button - visible on mobile only */}
+                {isMobile && (
+                  <button
+                    onClick={() => setMapCollapsed(true)}
+                    className="bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm flex items-center gap-2"
+                    title="Hide map"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                    </svg>
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </button>
+                )}
 
-                {/* Mute button */}
-                <button
-                  onClick={toggleMute}
-                  className="bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
-                  title={isMuted ? "Unmute audio" : "Mute audio"}
-                >
-                  {isMuted ? (
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
-                    </svg>
-                  ) : (
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                    </svg>
-                  )}
-                </button>
+                {/* Mute button - only on desktop when map is showing */}
+                {!isMobile && (
+                  <button
+                    onClick={toggleMute}
+                    className="bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all backdrop-blur-sm"
+                    title={isMuted ? "Unmute audio" : "Mute audio"}
+                  >
+                    {isMuted ? (
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                      </svg>
+                    ) : (
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                      </svg>
+                    )}
+                  </button>
+                )}
               </div>
             )}
             <Globe3D
               threatTrack={gameState.threatTracks[0]}
-              tMinusSeconds={gameState.clock.tMinusSeconds}
+              tMinusSeconds={localCountdown}
               initialTimeSeconds={initialTimeSeconds}
               nuclearAuth={gameState.nuclearAuth}
               usLaunches={gameState.usLaunches || []}
@@ -397,55 +503,72 @@ export const App = () => {
           </div>
         )}
 
-        {/* Collapsed map header - shows when map is minimized */}
-        {gameState.threatTracks[0] && mapCollapsed && (
-          <div
-            className="md:hidden flex-none bg-slate-900 border-b border-slate-800 p-3 transition-all duration-500 ease-in-out"
-            style={{
-              animation: 'slideDown 0.5s ease-out',
-              opacity: mapCollapsed ? 1 : 0
-            }}
-          >
-            <div className="flex items-center gap-3">
-              {/* Expand button - positioned on left */}
-              <button
-                onClick={() => setMapCollapsed(false)}
-                className="flex-shrink-0 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded p-2 text-cyan-300 transition-all"
-                title="Show map"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
-                </svg>
-              </button>
+        {/* Chat - always visible, fills space */}
+        <div className="flex-1 md:w-2/5 flex flex-col min-h-0 md:border-l border-slate-800">
+          {/* Chat header - always visible on mobile, hidden on desktop side-by-side */}
+          {isMobile && gameState.threatTracks[0] && (
+            <div className="flex-none bg-slate-900 border-b border-slate-800 p-3">
+              <div className="flex items-center gap-3">
+                {/* Show map button - mobile only */}
+                {isMobile && mapCollapsed && (
+                  <button
+                    onClick={() => setMapCollapsed(false)}
+                    className="flex-shrink-0 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded p-2 text-cyan-300 transition-all flex items-center gap-2"
+                    title="Show map"
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </button>
+                )}
 
-              {/* Countdown */}
-              <div className="flex items-center gap-2">
-                <div className="text-xs text-cyan-400 font-mono">T-MINUS</div>
-                <div className="text-lg font-mono font-bold text-red-500 tabular-nums">
-                  {Math.floor(gameState.clock.tMinusSeconds / 60)}:{String(gameState.clock.tMinusSeconds % 60).padStart(2, '0')}
+                {/* Mute button - show on mobile when map is hidden */}
+                {isMobile && mapCollapsed && (
+                  <button
+                    onClick={toggleMute}
+                    className="flex-shrink-0 bg-slate-900/90 hover:bg-slate-800 border border-cyan-700 rounded p-2 text-cyan-300 transition-all"
+                    title={isMuted ? "Unmute audio" : "Mute audio"}
+                  >
+                    {isMuted ? (
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+                      </svg>
+                    ) : (
+                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                      </svg>
+                    )}
+                  </button>
+                )}
+
+                {/* Countdown */}
+                <div className="flex items-center gap-2">
+                  <div className="text-xs text-cyan-400 font-mono">T-MINUS</div>
+                  <div className="text-lg font-mono font-bold text-red-500 tabular-nums">
+                    {Math.floor(gameState.clock.tMinusSeconds / 60)}:{String(gameState.clock.tMinusSeconds % 60).padStart(2, '0')}
+                  </div>
                 </div>
-              </div>
 
-              {/* Tracking status */}
-              <div className="flex-1 text-right">
-                <div className="text-xs font-mono font-bold text-red-500">
-                  {gameState.threatTracks[0].interceptStatus === 'none' && 'INBOUND'}
-                  {gameState.threatTracks[0].interceptStatus === 'launched' && 'INTERCEPT'}
-                  {gameState.threatTracks[0].interceptStatus === 'success' && 'NEUTRALIZED'}
-                  {gameState.threatTracks[0].interceptStatus === 'failure' && 'FAILED'}
+                {/* Tracking status */}
+                <div className="flex-1 text-right">
+                  <div className="text-xs font-mono font-bold text-red-500">
+                    {gameState.threatTracks[0].interceptStatus === 'none' && 'INBOUND'}
+                    {gameState.threatTracks[0].interceptStatus === 'pending' && 'READY'}
+                    {gameState.threatTracks[0].interceptStatus === 'launched' && 'INTERCEPT'}
+                    {gameState.threatTracks[0].interceptStatus === 'success' && 'NEUTRALIZED'}
+                    {gameState.threatTracks[0].interceptStatus === 'failure' && 'FAILED'}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Chat - 40% width on desktop, bottom on mobile */}
-        <div className="flex-1 md:w-2/5 flex flex-col min-h-0 border-t md:border-t-0 md:border-l border-slate-800">
           <div className="flex-1 overflow-y-auto min-h-0">
-            <ChatFeed messages={gameState.messages} isTyping={isTyping} />
+            <ChatFeed messages={gameState.messages} advisors={gameState.advisors} isTyping={isTyping} />
           </div>
 
-          {/* Action bar - Commands and Hotlines */}
+          {/* Action bar - Commands, Settings, Fast-Forward, and Hotlines */}
           <div className="flex-none bg-slate-900 border-t border-slate-800 px-3 py-2">
             <div className="flex items-center gap-2">
               <button
@@ -453,18 +576,47 @@ export const App = () => {
                 className="flex items-center gap-2 px-3 py-1.5 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
                 title="View all commands"
               >
-                <span>⌨️</span>
+                {/* Terminal/Command icon */}
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                </svg>
                 <span>Commands</span>
               </button>
+
+              {/* Fast-Forward button - only during preImpact */}
+              {gameState.clock.phase === 'preImpact' && (
+                <button
+                  onClick={() => setShowFastForward(true)}
+                  className="flex items-center gap-2 px-3 py-1.5 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
+                  title="Fast-forward time"
+                >
+                  {/* Fast-forward icon (double chevron right) */}
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+                  </svg>
+                </button>
+              )}
+
               {gameState.activeHotlines && gameState.activeHotlines.length > 0 && (
                 <button
                   onClick={() => setShowHotline(true)}
                   className="flex items-center gap-2 px-3 py-1.5 bg-red-900/40 hover:bg-red-900/60 border border-red-700 rounded text-red-300 text-sm font-semibold transition-colors animate-pulse"
                 >
-                  <span>📞</span>
                   <span>Hotlines ({gameState.activeHotlines.length})</span>
                 </button>
               )}
+
+              <button
+                onClick={() => setShowSettings(true)}
+                className="flex items-center gap-2 px-3 py-1.5 bg-cyan-900/40 hover:bg-cyan-900/60 border border-cyan-700 rounded text-cyan-300 text-sm font-semibold transition-colors"
+                title="Settings"
+              >
+                {/* Settings/Gear icon */}
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -473,6 +625,8 @@ export const App = () => {
               onSendMessage={handleSendMessage}
               advisors={gameState.advisors}
               disabled={gameState.clock.phase !== 'preImpact' && gameState.clock.phase !== 'terminalMode'}
+              value={pendingChatInput}
+              onValueChange={setPendingChatInput}
             />
           </div>
         </div>
@@ -482,24 +636,30 @@ export const App = () => {
       {gameState.clock.phase === 'terminalMode' && (
         <div className="fixed inset-0 pointer-events-none z-30">
           {/* Pulsing red border */}
-          <div className="absolute inset-0 border-8 border-red-600 animate-pulse" />
+          <div className="absolute inset-0 border-4 md:border-8 border-red-600 animate-pulse" />
 
           {/* Terminal mode banner */}
-          <div className="absolute top-0 left-0 right-0 bg-red-600 text-white py-4 px-6 shadow-2xl pointer-events-auto">
-            <div className="max-w-7xl mx-auto flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <span className="text-3xl">⏱️</span>
+          <div className="absolute top-0 left-0 right-0 bg-red-600 text-white py-2 md:py-3 px-4 md:px-6 shadow-2xl pointer-events-auto">
+            <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2 md:gap-3">
+                <span className="text-xl md:text-2xl">⏱️</span>
                 <div>
-                  <div className="text-2xl font-bold font-mono">TERMINAL COMMAND PERIOD</div>
-                  <div className="text-sm opacity-90">Final orders may be issued</div>
+                  <div className="text-sm md:text-xl font-bold font-mono">TERMINAL PERIOD</div>
+                  <div className="text-xs opacity-90 hidden md:block">Final orders may be issued</div>
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-4xl font-bold font-mono tabular-nums">
+                <div className="text-2xl md:text-3xl font-bold font-mono tabular-nums">
                   {Math.floor((gameState.terminalModeTimer || 0) / 60)}:{String(Math.floor((gameState.terminalModeTimer || 0) % 60)).padStart(2, '0')}
                 </div>
-                <div className="text-xs opacity-75">TIME REMAINING</div>
+                <div className="text-xs opacity-75 hidden md:block">TIME REMAINING</div>
               </div>
+              <button
+                onClick={handleCinematicComplete}
+                className="px-3 md:px-4 py-1.5 md:py-2 bg-white hover:bg-gray-100 text-red-600 font-bold rounded text-xs md:text-sm transition-colors"
+              >
+                End
+              </button>
             </div>
           </div>
         </div>
@@ -511,7 +671,13 @@ export const App = () => {
       )}
 
       {/* Game outcome modal */}
-      {showOutcome && <GameOutcome outcome={gameState.outcome!} onRestart={handleRestart} />}
+      {showOutcomeModal && gameState.outcome && (
+        <GameOutcome
+          outcome={gameState.outcome}
+          onRestart={handleCloseOutcome}
+          onShare={handleShare}
+        />
+      )}
 
       {/* Error toast */}
       {error && (
@@ -524,12 +690,18 @@ export const App = () => {
       )}
 
       {/* Debug panel (toggle with backtick key) */}
-      {showDebug && sessionId && gameState && (
+      {showDebug && sessionId && gameState && userDisplayName?.toLowerCase() === 'flyinglaserturtle' && (
         <DebugPanel
           sessionId={sessionId}
           launchCode={gameState.nuclearAuth.launchCode}
           username={username}
+          scenarioId={gameState.scenario?.id}
+          scenarioName={gameState.scenario?.name}
           onClose={() => setShowDebug(false)}
+          onPrepopulateChat={(text) => {
+            setPendingChatInput(text);
+            setShowDebug(false);
+          }}
         />
       )}
 
@@ -540,6 +712,27 @@ export const App = () => {
           activeHotlines={gameState.activeHotlines || []}
           tMinusSeconds={gameState.clock.tMinusSeconds}
           onClose={() => setShowHotline(false)}
+        />
+      )}
+
+      {/* Fast-Forward modal */}
+      {showFastForward && sessionId && (
+        <FastForwardModal
+          sessionId={sessionId}
+          onClose={() => setShowFastForward(false)}
+        />
+      )}
+
+      {/* Settings modal */}
+      {showSettings && sessionId && gameState && (
+        <SettingsModal
+          sessionId={sessionId}
+          currentGender={gameState.genderPreference}
+          onClose={() => setShowSettings(false)}
+          onGenderChange={(newGender) => {
+            // Update local state immediately for UI responsiveness
+            setGameState(prev => prev ? { ...prev, genderPreference: newGender } : null);
+          }}
         />
       )}
     </div>

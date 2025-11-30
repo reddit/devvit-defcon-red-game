@@ -1,5 +1,5 @@
-import { useRef, useMemo } from 'react';
-import { Canvas, useFrame, useLoader } from '@react-three/fiber';
+import { useRef, useMemo, useState } from 'react';
+import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber';
 import { OrbitControls, Sphere, Line } from '@react-three/drei';
 import * as THREE from 'three';
 import {
@@ -51,7 +51,7 @@ function latLonToVector3(lat: number, lon: number, radius: number = 2): THREE.Ve
   return new THREE.Vector3(x, y, z);
 }
 
-// Create an arc between two points
+// Create an arc between two points (parabolic - for ICBMs)
 function createArc(start: THREE.Vector3, end: THREE.Vector3, segments: number = 50): THREE.Vector3[] {
   const points: THREE.Vector3[] = [];
 
@@ -69,6 +69,73 @@ function createArc(start: THREE.Vector3, end: THREE.Vector3, segments: number = 
   }
 
   return points;
+}
+
+// Create an interceptor arc that goes from surface UP to intercept altitude
+// Unlike regular arcs, this one ends at altitude (where interception happens in midcourse)
+function createInterceptorArc(start: THREE.Vector3, end: THREE.Vector3, segments: number = 30): THREE.Vector3[] {
+  const points: THREE.Vector3[] = [];
+
+  // Intercept happens at high altitude (midcourse phase)
+  const interceptAltitude = 0.35; // Height above globe surface where intercept occurs
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+
+    // Interpolate between start and end positions
+    const point = new THREE.Vector3().lerpVectors(start, end, t);
+
+    // Height increases from 0 (surface) to interceptAltitude
+    // This represents the GBI climbing to meet the threat
+    const height = t * interceptAltitude;
+    point.normalize().multiplyScalar(2 + height);
+
+    points.push(point);
+  }
+
+  return points;
+}
+
+// Calculate great circle distance between two lat/lon points (matches server calculation)
+function calculateGreatCircleDistance(
+  point1: { lat: number; lon: number },
+  point2: { lat: number; lon: number }
+): number {
+  const R = 6371; // Earth radius in km
+  const lat1 = (point1.lat * Math.PI) / 180;
+  const lat2 = (point2.lat * Math.PI) / 180;
+  const deltaLat = ((point2.lat - point1.lat) * Math.PI) / 180;
+  const deltaLon = ((point2.lon - point1.lon) * Math.PI) / 180;
+
+  const a =
+    Math.sin(deltaLat / 2) * Math.sin(deltaLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) * Math.sin(deltaLon / 2);
+
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return R * c;
+}
+
+// Convert a 3D point on the globe back to lat/lon
+function vector3ToLatLon(point: THREE.Vector3, radius: number = 2): { lat: number; lon: number } {
+  // Normalize the point to the globe surface
+  const normalized = point.clone().normalize().multiplyScalar(radius);
+
+  const y = normalized.y;
+  const x = normalized.x;
+  const z = normalized.z;
+
+  // Calculate latitude from y component
+  const lat = 90 - (Math.acos(y / radius) * 180 / Math.PI);
+
+  // Calculate longitude from x and z components
+  let lon = Math.atan2(z, -x) * 180 / Math.PI - 180;
+
+  // Normalize longitude to -180 to 180
+  if (lon < -180) lon += 360;
+  if (lon > 180) lon -= 360;
+
+  return { lat, lon };
 }
 
 // Create a circle on the globe surface representing an intercept zone
@@ -127,6 +194,40 @@ function MissileMarker({ position, color, label }: { position: THREE.Vector3; co
   );
 }
 
+// Component to track base label positions and call callback
+function BaseLabelTracker({
+  interceptBases,
+  onLabelsUpdate,
+}: {
+  interceptBases?: InterceptBase[];
+  onLabelsUpdate: (labels: Array<{ name: string; x: number; y: number; z: number }>) => void;
+}) {
+  const { camera, size } = useThree();
+
+  useFrame(() => {
+    if (!interceptBases) return;
+
+    const newLabels = interceptBases.map((base) => {
+      const position = latLonToVector3(base.location.lat, base.location.lon, 2.15);
+      const vector = position.clone().project(camera);
+
+      const x = (vector.x * 0.5 + 0.5) * size.width;
+      const y = (-(vector.y * 0.5) + 0.5) * size.height;
+
+      return {
+        name: base.name.split(',')[0],
+        x,
+        y,
+        z: vector.z, // For depth testing
+      };
+    });
+
+    onLabelsUpdate(newLabels);
+  });
+
+  return null;
+}
+
 function GlobeContent({
   threatTrack,
   tMinusSeconds,
@@ -137,7 +238,8 @@ function GlobeContent({
   missiles,
   interceptBases,
   interceptZones,
-}: Globe3DProps) {
+  onLabelsUpdate,
+}: Globe3DProps & { onLabelsUpdate: (labels: Array<{ name: string; x: number; y: number; z: number }>) => void }) {
   const globeRef = useRef<THREE.Mesh>(null);
 
   // Load Earth texture
@@ -202,73 +304,156 @@ function GlobeContent({
         />
       </Sphere>
 
+
       {/* ICBM Trajectory with Intercept Window Visualization */}
       {(() => {
-        // Calculate the different phases of the trajectory
-        const boostPhaseEnd = 0.05; // 5% - end of boost phase
-        const terminalPhaseStart = 0.9; // 90% - start of terminal phase
+        // Find the threat missile to use its exact arc
+        const threatMissile = missiles?.find((m) => m.type === 'threat' && m.status === 'inFlight');
+        if (!threatMissile) return null;
 
-        const boostEndIndex = Math.floor(boostPhaseEnd * arcPoints.length);
-        const terminalStartIndex = Math.floor(terminalPhaseStart * arcPoints.length);
+        // Calculate the same arc as V3 missile system
+        const missileOriginPos = latLonToVector3(threatMissile.origin.lat, threatMissile.origin.lon);
+        const missileTargetPos = latLonToVector3(threatMissile.target.lat, threatMissile.target.lon);
+        const missileArcPoints = createArc(missileOriginPos, missileTargetPos, 50);
 
-        // Boost phase (0-5%): Red, no intercept possible
-        const boostPhasePoints = arcPoints.slice(0, boostEndIndex);
-        const boostGeometry = boostPhasePoints.length > 1
-          ? new THREE.BufferGeometry().setFromPoints(boostPhasePoints)
-          : null;
+        // Calculate intercept window using the same logic as the server:
+        // 1. Check if in midcourse phase (5% to 90% of flight)
+        // 2. Check if within great circle distance of base
+        const boostPhaseEnd = 0.05;
+        const terminalPhaseStart = 0.9;
 
-        // Midcourse phase (5%-90%): Green/Cyan, intercept possible
-        const midcoursePoints = arcPoints.slice(boostEndIndex, terminalStartIndex);
-        const midcourseGeometry = midcoursePoints.length > 1
-          ? new THREE.BufferGeometry().setFromPoints(midcoursePoints)
-          : null;
+        // For each point on the arc, check if it's interceptable
+        const interceptableSegments: Array<{ points: THREE.Vector3[] }> = [];
+        let currentSegment: THREE.Vector3[] = [];
 
-        // Terminal phase (90%-100%): Red, too late for GBI
-        const terminalPhasePoints = arcPoints.slice(terminalStartIndex);
-        const terminalGeometry = terminalPhasePoints.length > 1
-          ? new THREE.BufferGeometry().setFromPoints(terminalPhasePoints)
-          : null;
+        missileArcPoints.forEach((point, index) => {
+          const progress = index / (missileArcPoints.length - 1);
 
-        // Trail: from origin to current position (where missile has been)
-        const trailPoints = arcPoints.slice(0, currentPointIndex + 1);
-        const trailGeometry = trailPoints.length > 1
-          ? new THREE.BufferGeometry().setFromPoints(trailPoints)
-          : null;
+          // Check if in midcourse phase (matches server's isInMidcoursePhase)
+          const inMidcourse = progress >= boostPhaseEnd && progress <= terminalPhaseStart;
+
+          if (!inMidcourse) {
+            // Not in midcourse - save current segment if any and start fresh
+            if (currentSegment.length > 0) {
+              interceptableSegments.push({ points: [...currentSegment] });
+              currentSegment = [];
+            }
+            return;
+          }
+
+          // Get the lat/lon from the actual 3D arc point (follows great circle path)
+          const pointLatLon = vector3ToLatLon(point);
+
+          // Check if point is within range of any base using great circle distance
+          // (matches server's calculateInterceptZones logic)
+          let withinRange = false;
+          if (interceptBases && interceptBases.length > 0) {
+            for (const base of interceptBases) {
+              const distanceKm = calculateGreatCircleDistance(
+                { lat: base.location.lat, lon: base.location.lon },
+                pointLatLon
+              );
+
+              if (distanceKm <= base.maxRange && base.availableInterceptors > 0) {
+                withinRange = true;
+                break;
+              }
+            }
+          }
+
+          if (withinRange) {
+            currentSegment.push(point);
+          } else {
+            // Not in range - save current segment if any
+            if (currentSegment.length > 0) {
+              interceptableSegments.push({ points: [...currentSegment] });
+              currentSegment = [];
+            }
+          }
+        });
+
+        // Don't forget the last segment
+        if (currentSegment.length > 0) {
+          interceptableSegments.push({ points: currentSegment });
+        }
+
+        // Find first and last intercept points for range indicator lines
+        let firstInterceptPoint: THREE.Vector3 | null = null;
+        let lastInterceptPoint: THREE.Vector3 | null = null;
+
+        if (interceptableSegments.length > 0) {
+          const firstSegment = interceptableSegments[0];
+          const lastSegment = interceptableSegments[interceptableSegments.length - 1];
+
+          if (firstSegment.points.length > 0) {
+            firstInterceptPoint = firstSegment.points[0];
+          }
+          if (lastSegment.points.length > 0) {
+            lastInterceptPoint = lastSegment.points[lastSegment.points.length - 1];
+          }
+        }
 
         return (
           <>
-            {/* Boost phase - Red, no intercept */}
-            {boostGeometry && (
-              <line geometry={boostGeometry}>
-                <lineBasicMaterial color="#ff4444" opacity={0.3} transparent linewidth={2} />
-              </line>
-            )}
+            {/* Intercept windows - bright green sections overlaying the trajectory arc */}
+            {interceptableSegments.map((segment, idx) => {
+              if (segment.points.length < 2) return null;
+              const segmentGeometry = new THREE.BufferGeometry().setFromPoints(segment.points);
 
-            {/* Midcourse phase - Cyan/Green, intercept window */}
-            {midcourseGeometry && (
-              <line geometry={midcourseGeometry}>
-                <lineBasicMaterial color="#00ffff" opacity={0.4} transparent linewidth={2} />
-              </line>
-            )}
+              return (
+                <group key={`intercept-segment-${idx}`}>
+                  {/* Main intercept window line - thick and bright */}
+                  <line geometry={segmentGeometry}>
+                    <lineBasicMaterial color="#00ff00" opacity={1.0} transparent linewidth={10} />
+                  </line>
+                  {/* Outer glow effect for emphasis */}
+                  <line geometry={segmentGeometry}>
+                    <lineBasicMaterial color="#00ff00" opacity={0.5} transparent linewidth={16} />
+                  </line>
+                </group>
+              );
+            })}
 
-            {/* Terminal phase - Red, too late */}
-            {terminalGeometry && (
-              <line geometry={terminalGeometry}>
-                <lineBasicMaterial color="#ff4444" opacity={0.3} transparent linewidth={2} />
-              </line>
-            )}
-
-            {/* Trail: Bright line showing where missile has traveled */}
-            {trailGeometry && (
-              <line geometry={trailGeometry}>
-                <lineBasicMaterial color="#ff0000" opacity={0.8} transparent linewidth={3} />
-              </line>
+            {/* Range indicator lines from Fort Greely to intercept entry/exit points */}
+            {interceptBases && interceptBases.length > 0 && firstInterceptPoint && lastInterceptPoint && (
+              <>
+                {/* Line to first intercept point (entry) */}
+                <Line
+                  points={[
+                    latLonToVector3(interceptBases[0].location.lat, interceptBases[0].location.lon, 2.03),
+                    firstInterceptPoint
+                  ]}
+                  color="#00ff00"
+                  lineWidth={1}
+                  opacity={0.4}
+                  transparent
+                  dashed
+                  dashScale={50}
+                  dashSize={0.05}
+                  gapSize={0.05}
+                />
+                {/* Line to last intercept point (exit) */}
+                <Line
+                  points={[
+                    latLonToVector3(interceptBases[0].location.lat, interceptBases[0].location.lon, 2.03),
+                    lastInterceptPoint
+                  ]}
+                  color="#00ff00"
+                  lineWidth={1}
+                  opacity={0.4}
+                  transparent
+                  dashed
+                  dashScale={50}
+                  dashSize={0.05}
+                  gapSize={0.05}
+                />
+              </>
             )}
           </>
         );
       })()}
 
-      {/* Intercept Zones - Green circles around GBI bases */}
+      {/* Intercept Zones - Circles around GBI bases */}
       {interceptBases?.map((base) => {
         const zone = interceptZones?.find((z) => z.baseId === base.id);
         if (!zone) return null;
@@ -276,9 +461,12 @@ function GlobeContent({
         const zonePoints = createInterceptZoneCircle(base.location.lat, base.location.lon, zone.radius);
         const zoneGeometry = new THREE.BufferGeometry().setFromPoints(zonePoints);
 
-        // Green if can intercept, grey if passed/inactive
+        // Zone color: green if can intercept, grey if passed/inactive
         const zoneColor = zone.canIntercept ? '#00ff00' : '#666666';
         const zoneOpacity = zone.canIntercept ? 0.4 : 0.2;
+
+        // Calculate position for base marker
+        const basePosition = latLonToVector3(base.location.lat, base.location.lon, 2.03);
 
         return (
           <group key={base.id}>
@@ -287,10 +475,14 @@ function GlobeContent({
               <lineBasicMaterial color={zoneColor} opacity={zoneOpacity} transparent linewidth={2} />
             </line>
 
-            {/* Base marker */}
-            <group position={latLonToVector3(base.location.lat, base.location.lon, 2.03)}>
-              <Sphere args={[0.04, 16, 16]}>
-                <meshBasicMaterial color={zone.canIntercept ? '#00ff00' : '#666666'} />
+            {/* Base marker - always green */}
+            <group position={basePosition}>
+              <Sphere args={[0.05, 16, 16]}>
+                <meshBasicMaterial color="#00ff00" />
+              </Sphere>
+              {/* Pulsing ring around base */}
+              <Sphere args={[0.08, 16, 16]}>
+                <meshBasicMaterial color="#00ff00" transparent opacity={0.3} />
               </Sphere>
             </group>
           </group>
@@ -350,66 +542,13 @@ function GlobeContent({
         );
       })}
 
-      {/* Intercept Launches - CYAN trajectories from Fort Greely, Alaska */}
-      {interceptLaunches?.map((intercept) => {
-        // Fort Greely, Alaska - GBI launch site
-        const fortGreely = { lat: 64.0, lon: -145.7 };
-
-        // Calculate intercept point - aim for current missile position
-        const interceptOriginPos = latLonToVector3(fortGreely.lat, fortGreely.lon);
-
-        // Target is the current position of the incoming threat
-        // For simplicity, use the current missile position on its arc
-        const interceptTargetPos = currentPos;
-
-        const interceptArcPoints = createArc(interceptOriginPos, interceptTargetPos, 50);
-
-        // Calculate progress (0 to 1) - intercepts start at 90 seconds
-        const interceptProgress = 1 - (intercept.timeToImpact / 90);
-
-        // Current interceptor position along the arc
-        const interceptMissileIndex = Math.floor(interceptProgress * (interceptArcPoints.length - 1));
-        const interceptMissilePos = interceptArcPoints[interceptMissileIndex] || interceptOriginPos;
-
-        // Color based on status
-        let interceptColor = '#00ffff'; // Cyan for in-flight
-        if (intercept.status === 'success') interceptColor = '#00ff00'; // Green for success
-        if (intercept.status === 'failure') interceptColor = '#ff0000'; // Red for failure
-
-        return (
-          <group key={intercept.id}>
-            {/* Cyan/Blue trajectory arc */}
-            <Line
-              points={interceptArcPoints}
-              color={interceptColor}
-              lineWidth={2.0}
-              opacity={0.7}
-              transparent
-            />
-
-            {/* Fort Greely origin marker */}
-            <group position={interceptOriginPos}>
-              <Sphere args={[0.05, 16, 16]}>
-                <meshBasicMaterial color="#00ffff" />
-              </Sphere>
-            </group>
-
-            {/* Interceptor missile in flight */}
-            {intercept.status === 'inFlight' && interceptProgress > 0 && interceptProgress < 1 && (
-              <group position={interceptMissilePos}>
-                <Sphere args={[0.05, 16, 16]}>
-                  <meshBasicMaterial color="#00ffff" />
-                </Sphere>
-              </group>
-            )}
-          </group>
-        );
-      })}
+      {/* Intercept Launches - REMOVED: Now using V3 unified missile system */}
 
       {/* V3 UNIFIED MISSILE RENDERING */}
       {missiles?.map((missile) => {
-        // Skip missiles that have impacted or failed
-        if (missile.status === 'impacted' || missile.status === 'failed') {
+        // Skip missiles that have impacted, failed, or been intercepted
+        // Intercepted missiles should not show a secondary arc - the main ICBM arc already shows the path
+        if (missile.status === 'impacted' || missile.status === 'failed' || missile.status === 'intercepted') {
           return null;
         }
 
@@ -437,12 +576,6 @@ function GlobeContent({
           }
         }
 
-        // If intercepted, change color
-        if (missile.status === 'intercepted') {
-          missileColor = '#888888'; // Gray for intercepted
-          trajectoryColor = '#888888';
-        }
-
         // Calculate 3D positions
         const missileOriginPos = latLonToVector3(missile.origin.lat, missile.origin.lon);
         const missileTargetPos = latLonToVector3(missile.target.lat, missile.target.lon);
@@ -450,30 +583,35 @@ function GlobeContent({
         // Check if origin has uncertainty
         const hasUncertainty = missile.origin.uncertainty && missile.origin.uncertainty > 0;
 
-        // Create full trajectory from origin to target for uncertain missiles
-        // For uncertain origins, we'll create the full arc but only show the visible portion
-        const fullArcPoints = createArc(missileOriginPos, missileTargetPos, 50);
+        // Create trajectory arc - different shape for interceptors vs ICBMs
+        let fullArcPoints: THREE.Vector3[];
+        if (missile.type === 'intercept') {
+          // Interceptors go UP from surface to intercept altitude
+          fullArcPoints = createInterceptorArc(missileOriginPos, missileTargetPos, 30);
+        } else {
+          // ICBMs follow parabolic arc from surface to surface
+          fullArcPoints = createArc(missileOriginPos, missileTargetPos, 50);
+        }
 
-        // Calculate current progress in the flight
-        // Assume 25 minute total flight time, simulation starts at least 5 minutes in
-        const TOTAL_FLIGHT_MINUTES = 25;
-        const MIN_ELAPSED_MINUTES = 5;
-        const totalFlightSeconds = TOTAL_FLIGHT_MINUTES * 60; // 1500 seconds
-        const minElapsedSeconds = MIN_ELAPSED_MINUTES * 60; // 300 seconds
+        // Calculate current progress in the flight using the missile's actual totalFlightTime
+        const totalFlightSeconds = missile.totalFlightTime;
 
-        // Calculate time elapsed (at least 5 minutes)
-        const timeElapsed = Math.max(totalFlightSeconds - missile.timeToImpact, minElapsedSeconds);
-        const missileProgress = timeElapsed / totalFlightSeconds;
+        // Calculate time elapsed based on remaining time
+        const timeElapsed = totalFlightSeconds - missile.timeToImpact;
+        const missileProgress = Math.max(0, Math.min(1, timeElapsed / totalFlightSeconds));
 
         // Current missile position along the full arc
         const missilePosIndex = Math.floor(missileProgress * (fullArcPoints.length - 1));
         const missileCurrentPos = fullArcPoints[missilePosIndex] || missileOriginPos;
 
-        // For uncertain origins, create visible trajectory from current position to target
-        // This shows we only detected it partway through its flight
+        // Determine which portion of the arc to show
         let missileArcPoints;
-        if (hasUncertainty) {
-          // Slice the arc from current position to target
+        if (missile.type === 'intercept') {
+          // For interceptors, show full arc from origin to intercept point (ends at altitude)
+          // The arc already ends at the intercept point, so show from current position to end
+          missileArcPoints = fullArcPoints.slice(missilePosIndex);
+        } else if (hasUncertainty) {
+          // For threats with uncertain origin, show from current position to target
           missileArcPoints = fullArcPoints.slice(missilePosIndex);
         } else {
           // Normal trajectory: show full arc from surface to surface
@@ -486,13 +624,13 @@ function GlobeContent({
             <Line
               points={missileArcPoints}
               color={trajectoryColor}
-              lineWidth={2.5}
+              lineWidth={missile.type === 'intercept' ? 1.5 : 2.5}
               transparent
-              opacity={missile.status === 'intercepted' ? 0.3 : 0.8}
+              opacity={missile.type === 'intercept' ? 0.6 : 0.8}
             />
 
-            {/* Origin marker */}
-            {hasUncertainty ? (
+            {/* Origin marker - skip for intercept missiles */}
+            {missile.type !== 'intercept' && hasUncertainty ? (
               // Show large uncertainty region as a spherical cap on Earth's surface
               (() => {
                 // Create a spherical cap that follows Earth's curvature
@@ -544,8 +682,8 @@ function GlobeContent({
                   </group>
                 );
               })()
-            ) : (
-              // Precise origin point
+            ) : missile.type !== 'intercept' ? (
+              // Precise origin point - skip for intercept missiles
               (() => {
                 // Surface normal for proper ring orientation
                 const surfaceNormal = missileOriginPos.clone().normalize();
@@ -566,10 +704,10 @@ function GlobeContent({
                   </group>
                 );
               })()
-            )}
+            ) : null}
 
-            {/* Target marker */}
-            {(() => {
+            {/* Target marker - skip for intercept missiles (they intercept in space, not on ground) */}
+            {missile.type !== 'intercept' && (() => {
               // Surface normal for proper ring orientation at target
               const targetSurfaceNormal = missileTargetPos.clone().normalize();
               const targetQuaternion = new THREE.Quaternion();
@@ -589,17 +727,30 @@ function GlobeContent({
               );
             })()}
 
-            {/* Missile in flight */}
-            {missile.status === 'inFlight' && missileProgress > 0 && missileProgress < 1 && (
+            {/* Missile in flight - show marker for all in-flight missiles */}
+            {missile.status === 'inFlight' && missileProgress >= 0 && missileProgress < 1 && (
               <group position={missileCurrentPos}>
-                <Sphere args={[0.06, 16, 16]}>
+                {/* Main missile marker */}
+                <Sphere args={[missile.type === 'intercept' ? 0.04 : 0.06, 16, 16]}>
                   <meshBasicMaterial color={missileColor} />
                 </Sphere>
+                {/* Glow effect for intercept missiles */}
+                {missile.type === 'intercept' && (
+                  <Sphere args={[0.08, 16, 16]}>
+                    <meshBasicMaterial color="#00ff00" transparent opacity={0.3} />
+                  </Sphere>
+                )}
               </group>
             )}
           </group>
         );
       })}
+
+      {/* Base label tracker */}
+      <BaseLabelTracker
+        interceptBases={interceptBases}
+        onLabelsUpdate={onLabelsUpdate}
+      />
 
       {/* Orbit controls for rotation - target set to center the trajectory */}
       <OrbitControls
@@ -615,12 +766,18 @@ function GlobeContent({
 }
 
 export function Globe3D(props: Globe3DProps) {
+  const [baseLabels, setBaseLabels] = useState<Array<{ name: string; x: number; y: number; z: number }>>([]);
+
   // Calculate camera position to show the full arc
   // Position camera to show Pacific trajectory centered in viewport
   // Camera looks from the side/above to show the arc clearly
   const minutes = Math.floor(props.tMinusSeconds / 60);
   const seconds = props.tMinusSeconds % 60;
   const formatDigit = (num: number) => num.toString().padStart(2, '0');
+
+  const handleLabelsUpdate = (labels: Array<{ name: string; x: number; y: number; z: number }>) => {
+    setBaseLabels(labels);
+  };
 
   return (
     <div className="relative w-full h-full bg-black rounded-lg border border-cyan-900/30 overflow-hidden">
@@ -636,16 +793,64 @@ export function Globe3D(props: Globe3DProps) {
       <div className="absolute bottom-0 right-0 w-8 h-8 border-b-2 border-r-2 border-cyan-500/50"></div>
 
       <Canvas camera={{ position: [0, 3, 6], fov: 45 }}>
-        <GlobeContent {...props} />
+        <GlobeContent {...props} onLabelsUpdate={handleLabelsUpdate} />
       </Canvas>
 
+      {/* Base labels - positioned above GBI bases */}
+      {baseLabels.map((label, idx) => (
+        label.z < 1 && ( // Only show if not behind camera
+          <div
+            key={idx}
+            className="absolute pointer-events-none z-30"
+            style={{
+              left: `${label.x}px`,
+              top: `${label.y}px`,
+              transform: 'translate(-50%, -100%)',
+            }}
+          >
+            <div className="bg-green-400/20 border border-green-400 rounded px-2 py-0.5 backdrop-blur-sm">
+              <div className="text-xs font-mono font-bold text-green-400 whitespace-nowrap">
+                {label.name}
+              </div>
+            </div>
+          </div>
+        )
+      ))}
+
       {/* Timer overlay - right side */}
-      <div className="absolute top-4 right-4 bg-black/90 rounded px-3 py-2 border border-cyan-900/50 backdrop-blur-sm">
-        <div className="text-xs text-cyan-400/80 font-mono mb-1">TIME TO IMPACT</div>
-        <div className="text-2xl md:text-3xl font-mono font-bold text-red-500 seven-segment">
-          {formatDigit(minutes)}:{formatDigit(seconds)}
-        </div>
-      </div>
+      {(() => {
+        // Find active intercept missiles
+        const activeIntercepts = props.missiles?.filter(
+          m => m.type === 'intercept' && m.status === 'inFlight'
+        ) || [];
+        const earliestInterceptTime = activeIntercepts.length > 0
+          ? Math.min(...activeIntercepts.map(m => m.timeToImpact))
+          : null;
+        const interceptMinutes = earliestInterceptTime !== null ? Math.floor(earliestInterceptTime / 60) : 0;
+        const interceptSeconds = earliestInterceptTime !== null ? Math.round(earliestInterceptTime % 60) : 0;
+
+        return (
+          <div className="absolute top-4 right-4 bg-black/90 rounded px-3 py-2 border border-cyan-900/50 backdrop-blur-sm">
+            <div className="text-xs text-cyan-400/80 font-mono mb-1">TIME TO IMPACT</div>
+            <div className="text-2xl md:text-3xl font-mono font-bold text-red-500 seven-segment">
+              {formatDigit(minutes)}:{formatDigit(seconds)}
+            </div>
+
+            {/* Time to Intercept - shown when GBIs are in flight */}
+            {earliestInterceptTime !== null && (
+              <div className="mt-2 pt-2 border-t border-green-900/50">
+                <div className="text-xs text-green-400/70 font-mono mb-1">TIME TO INTERCEPT</div>
+                <div className="text-lg font-mono font-bold text-green-400 seven-segment-green">
+                  {formatDigit(interceptMinutes)}:{formatDigit(interceptSeconds)}
+                </div>
+                <div className="text-xs text-green-400/50 font-mono">
+                  {activeIntercepts.length} GBI{activeIntercepts.length !== 1 ? 's' : ''} tracking
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Status overlay */}
       <div className="absolute bottom-4 right-4 bg-black/90 rounded px-3 py-2 border border-cyan-900/50 backdrop-blur-sm">
@@ -657,6 +862,27 @@ export function Globe3D(props: Globe3DProps) {
           {props.threatTrack.interceptStatus === 'failure' && 'INTERCEPT FAILED'}
         </div>
       </div>
+
+      {/* GBI Bases overlay */}
+      {props.interceptBases && props.interceptBases.length > 0 && (
+        <div className="absolute bottom-4 left-4 bg-black/90 rounded px-3 py-2 border border-cyan-900/50 backdrop-blur-sm">
+          <div className="text-xs text-cyan-400/80 font-mono mb-1">GBI BASES</div>
+          <div className="space-y-1">
+            {props.interceptBases.map((base) => {
+              const zone = props.interceptZones?.find((z) => z.baseId === base.id);
+              const statusColor = zone?.canIntercept ? 'text-green-400' : 'text-gray-500';
+              return (
+                <div key={base.id} className="flex items-center space-x-2">
+                  <div className={`w-2 h-2 rounded-full bg-green-400`}></div>
+                  <div className={`text-xs font-mono ${statusColor}`}>
+                    {base.name.split(',')[0]}: {base.availableInterceptors}/{base.totalInterceptors}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
 
       {/* Origin info overlay
@@ -679,6 +905,15 @@ export function Globe3D(props: Globe3DProps) {
             0 0 2px currentColor,
             0 0 4px currentColor,
             0 0 8px rgba(239, 68, 68, 0.5);
+          font-feature-settings: 'tnum';
+          font-variant-numeric: tabular-nums;
+          letter-spacing: 0.15em;
+        }
+        .seven-segment-green {
+          text-shadow:
+            0 0 2px currentColor,
+            0 0 4px currentColor,
+            0 0 8px rgba(34, 197, 94, 0.5);
           font-feature-settings: 'tnum';
           font-variant-numeric: tabular-nums;
           letter-spacing: 0.15em;

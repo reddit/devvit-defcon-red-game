@@ -16,6 +16,7 @@ import {
   getParticipatingAdvisors,
   parseMentions,
 } from './router';
+import { getSalutation } from '../utils/salutation';
 
 // Gemini API endpoint
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -37,6 +38,13 @@ export function isGeminiConfigured(): boolean {
 }
 
 /**
+ * Get Gemini API key for image generation
+ */
+export function getGeminiApiKey(): string | undefined {
+  return GEMINI_API_KEY;
+}
+
+/**
  * Generate advisor response to a player question
  */
 export async function generateAdvisorResponse(
@@ -45,7 +53,7 @@ export async function generateAdvisorResponse(
   question: string
 ): Promise<string> {
   if (!GEMINI_API_KEY) {
-    return getFallbackResponse(advisorId, question);
+    return getFallbackResponse(state, advisorId, question);
   }
 
   const advisor = state.advisors[advisorId];
@@ -56,7 +64,7 @@ export async function generateAdvisorResponse(
     return response;
   } catch (error) {
     console.error('Gemini API error:', error);
-    return getFallbackResponse(advisorId, question);
+    return getFallbackResponse(state, advisorId, question);
   }
 }
 
@@ -91,7 +99,7 @@ async function callGemini(prompt: string): Promise<string> {
     throw new Error('Gemini API key not configured');
   }
 
-  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.0-flash-exp:generateContent?key=${GEMINI_API_KEY}`;
+  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
 
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -169,7 +177,7 @@ Your stance: ${advisor.stance}
 
 The President asks: "${question}"
 
-Respond in 1-3 sentences as ${advisor.name}. Be direct, urgent, and stay in character. Address them as "Sir" or "Mr. President". Do not make up information not in the situation briefing. Focus on your role's perspective.
+Respond in 1-3 sentences as ${advisor.name}. Be direct, urgent, and stay in character. Address them as "${getSalutation(state.genderPreference, false)}" or "${getSalutation(state.genderPreference, true)}". Do not make up information not in the situation briefing. Focus on your role's perspective.
 
 IMPORTANT: Do NOT repeat the time to impact - the President can already see the countdown clock. Only mention time if it's absolutely critical to your specific response.
 
@@ -193,7 +201,7 @@ Current Situation:
 - DEFCON: ${defcon}
 - Your stance: ${advisor.stance}
 
-Provide a brief (1-2 sentence) urgent update from your role's perspective. Be terse and professional. Address the President as "Sir" or "Mr. President".
+Provide a brief (1-2 sentence) urgent update from your role's perspective. Be terse and professional. Address the President as "${getSalutation(state.genderPreference, false)}" or "${getSalutation(state.genderPreference, true)}".
 
 IMPORTANT: Do NOT announce the time to impact - the President can already see the countdown. Only mention time if absolutely critical. Focus on NEW information or status changes relevant to your role.
 
@@ -212,19 +220,22 @@ function formatTime(seconds: number): string {
 /**
  * Fallback responses when Gemini is unavailable
  */
-function getFallbackResponse(advisorId: AdvisorId, _question: string): string {
+function getFallbackResponse(state: GameState, advisorId: AdvisorId, _question: string): string {
+  const sir = getSalutation(state.genderPreference, false);
+  const mrPresident = getSalutation(state.genderPreference, true);
+
   const responses: Record<AdvisorId, string> = {
-    walker: `Sir, I'm monitoring all tactical channels. We're tracking the inbound object with maximum precision available.`,
-    baerington: `Mr. President, we need more time to verify attribution before any irreversible action. This could be a mistake.`,
-    brady: `Sir, every second we wait, we lose deterrence capability. We need to show strength or face catastrophic consequences.`,
-    secdef: `Mr. President, we need to ensure continuity of government. Constitutional authority must be preserved regardless of the outcome.`,
-    park: `Sir, I'm analyzing all SIGINT and cyber intelligence for attribution. The digital signatures are still inconclusive.`,
-    counsel: `Mr. President, we must operate within the bounds of the War Powers Resolution. Any action requires proper legal justification.`,
-    fema: `Sir, we need to focus on saving civilian lives. Emergency protocols should be activated immediately for the target area.`,
-    foreign: `Mr. President, de-escalation is critical. International miscalculation could turn this into a global catastrophe.`,
+    walker: `${sir}, I'm monitoring all tactical channels. We're tracking the inbound object with maximum precision available.`,
+    baerington: `${mrPresident}, we need more time to verify attribution before any irreversible action. This could be a mistake.`,
+    brady: `${sir}, every second we wait, we lose deterrence capability. We need to show strength or face catastrophic consequences.`,
+    secdef: `${mrPresident}, we need to ensure continuity of government. Constitutional authority must be preserved regardless of the outcome.`,
+    park: `${sir}, I'm analyzing all SIGINT and cyber intelligence for attribution. The digital signatures are still inconclusive.`,
+    counsel: `${mrPresident}, we must operate within the bounds of the War Powers Resolution. Any action requires proper legal justification.`,
+    fema: `${sir}, we need to focus on saving civilian lives. Emergency protocols should be activated immediately for the target area.`,
+    foreign: `${mrPresident}, de-escalation is critical. International miscalculation could turn this into a global catastrophe.`,
   };
 
-  return responses[advisorId] || 'Stand by, sir.';
+  return responses[advisorId] || `Stand by, ${sir.toLowerCase()}.`;
 }
 
 /**
@@ -233,25 +244,27 @@ function getFallbackResponse(advisorId: AdvisorId, _question: string): string {
 function getFallbackBriefing(advisorId: AdvisorId, state: GameState): string {
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const isCriticalTime = state.clock.tMinusSeconds < 300; // Only mention time if under 5 minutes
+  const sir = getSalutation(state.genderPreference, false);
+  const mrPresident = getSalutation(state.genderPreference, true);
 
   const briefings: Record<AdvisorId, string> = {
     walker: isCriticalTime
-      ? `Sir, T-minus ${timeRemaining}. Threat track still inbound.`
-      : `Sir, threat track remains on inbound trajectory. No change in profile.`,
+      ? `${sir}, T-minus ${timeRemaining}. Threat track still inbound.`
+      : `${sir}, threat track remains on inbound trajectory. No change in profile.`,
     baerington: isCriticalTime
-      ? `Mr. President, ${timeRemaining} remaining. We still lack definitive attribution.`
-      : `Mr. President, we still lack definitive attribution. More intelligence needed before any irreversible action.`,
+      ? `${mrPresident}, ${timeRemaining} remaining. We still lack definitive attribution.`
+      : `${mrPresident}, we still lack definitive attribution. More intelligence needed before any irreversible action.`,
     brady: isCriticalTime
-      ? `Sir, ${timeRemaining} until impact. Nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}.`
-      : `Sir, nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}. Standing by for orders.`,
-    secdef: `Mr. President, continuity of government protocols are standing by and ready to execute.`,
-    park: `Sir, attribution analysis ongoing. No conclusive digital evidence from SIGINT or cyber intelligence yet.`,
-    counsel: `Mr. President, all actions must remain within constitutional and legal frameworks.`,
-    fema: `Sir, Chicago area population is ${state.domestic.publicAlerted ? 'alerted' : 'unaware'}. Emergency response teams standing by.`,
-    foreign: `Mr. President, foreign channels ${state.foreignPosture.Russia.hotlineStatus === 'contacted' ? 'are open' : 'remain available'} for de-escalation efforts.`,
+      ? `${sir}, ${timeRemaining} until impact. Nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}.`
+      : `${sir}, nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}. Standing by for orders.`,
+    secdef: `${mrPresident}, continuity of government protocols are standing by and ready to execute.`,
+    park: `${sir}, attribution analysis ongoing. No conclusive digital evidence from SIGINT or cyber intelligence yet.`,
+    counsel: `${mrPresident}, all actions must remain within constitutional and legal frameworks.`,
+    fema: `${sir}, Chicago area population is ${state.domestic.publicAlerted ? 'alerted' : 'unaware'}. Emergency response teams standing by.`,
+    foreign: `${mrPresident}, foreign channels ${state.foreignPosture.Russia.hotlineStatus === 'contacted' ? 'are open' : 'remain available'} for de-escalation efforts.`,
   };
 
-  return briefings[advisorId] || `Standing by, sir.`;
+  return briefings[advisorId] || `Standing by, ${sir.toLowerCase()}.`;
 }
 
 // ============================================================================
@@ -449,6 +462,18 @@ function buildConferenceCallPrompt(
     .map(([country, conf]) => `${country} (${Math.round(conf * 100)}%)`)
     .join(', ');
 
+  // Build detailed intercept capability information for Brady
+  const interceptBases = state.interceptBases || [];
+  const interceptZones = state.interceptZones || [];
+  const fortGreely = interceptBases.find(b => b.id === 'fort_greely');
+  const greelyZone = interceptZones.find(z => z.baseId === 'fort_greely');
+
+  const interceptDetails = fortGreely && greelyZone
+    ? `\n- GBI Intercept Capability: ${greelyZone.canIntercept ? '✓ AVAILABLE - Missile in engagement envelope' : '✗ NOT AVAILABLE - Outside engagement envelope'}
+  - Fort Greely Interceptors: ${fortGreely.availableInterceptors} available / ${fortGreely.totalInterceptors} total
+  - Intercept Range: ${fortGreely.maxRange}km midcourse intercept range${greelyZone.canIntercept ? '\n  - Window is OPEN: Missile in midcourse phase and within range' : '\n  - Window CLOSED: Missile outside phase or range constraints'}`
+    : '';
+
   // V4 - Format conversation history (expanded from 6 to 10 messages)
   const conversationHistory = recentMessages
     .slice(-10)
@@ -475,16 +500,40 @@ function buildConferenceCallPrompt(
       ? `\n\nDetected Orders Being Executed:\n${detectedIntents.map((i) => `- ${i.orderType}`).join('\n')}`
       : '';
 
+  // Map stance codes to detailed personality descriptions
+  const stanceDescriptions: Record<string, string> = {
+    facts_only: 'Professional military officer focused on providing accurate tactical information. You support missile defense interception as the logical first response - it protects lives without escalation.',
+    restraint_verify: 'Cautious diplomat who wants to verify attribution before escalation. However, you STRONGLY support defensive measures like GBI interception - defense is not escalation and buys time for diplomacy.',
+    retaliate_now: 'Hawkish military commander focused on strength and deterrence. You believe in decisive action, but you also know that GBI interception is the FIRST priority - neutralize the immediate threat before considering any offensive response. Interception is not weakness, it is protecting American lives.',
+    continuity_first: 'Focused on government continuity and chain of command. You support GBI interception as it protects the nation and preserves decision-making time.',
+    measured_force: 'Experienced military leader who advocates for calibrated, proportional responses. You coordinate all military branches and recommend GBI interception as the immediate priority. You think through second and third-order effects of every action.',
+    verify_sources: 'Senior intelligence official who emphasizes source verification and confidence levels. You coordinate CIA, NSA, and NRO. You support defensive interception while working to confirm attribution through multiple intelligence channels.',
+    data_attribution: 'Intelligence analyst focused on evidence and attribution. You support defensive interception while gathering more data - it buys time for proper analysis.',
+    legal_constraint: 'Constitutional lawyer ensuring legal authority. Defensive interception is clearly within presidential authority and requires no further authorization.',
+    save_civilians: 'Emergency management focused on saving lives. You URGENTLY support interception - every second counts and this is the best chance to protect Chicago\'s millions.',
+    de_escalate: 'Focused on preventing global nuclear war through communication. You support interception as a defensive measure that does not escalate tensions.',
+  };
+
+  const personalityDescription = stanceDescriptions[advisor.stance] || advisor.stance;
+
   return `You are ${advisor.name}, ${advisor.role}, in a secure conference call with the President and other advisors during a nuclear crisis.
 
 Current Situation:
 - Time to impact: ${timeRemaining}
 - DEFCON: ${defcon}
-- Intercept status: ${interceptStatus}
+- Intercept status: ${interceptStatus}${interceptDetails}
 - Attribution: ${attributionSummary || 'Unknown'}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
 
-Your personality: ${advisor.stance}
+Your personality: ${personalityDescription}
+
+CRITICAL CONTEXT - MISSILE DEFENSE:
+GBI (Ground-Based Interceptor) is America's primary defense against ICBMs. If an intercept window is available, this is the RATIONAL FIRST OPTION:
+- Interception is DEFENSIVE - it does not escalate the situation
+- It protects millions of American lives
+- It buys time for attribution and diplomacy
+- There is NO downside to attempting interception when the window is open
+- ALL advisors should support interception as the first priority
 ${intentsText}
 
 Recent conversation:
@@ -530,7 +579,7 @@ async function callGeminiWithDecision(
     throw new Error('Gemini API key not configured');
   }
 
-  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.0-flash-exp:generateContent?key=${GEMINI_API_KEY}`;
+  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
   console.log('Calling Gemini at time:', new Date().toISOString());
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -591,7 +640,7 @@ async function detectPlayerIntent(
     return [];
   }
 
-  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.0-flash-exp:generateContent?key=${GEMINI_API_KEY}`;
+  const endpoint = `${GEMINI_API_BASE}/models/gemini-2.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
 
   const tools = [
     {
@@ -865,6 +914,41 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
     });
   }
 
+  // CJCS responds to military coordination questions (if in meeting)
+  if (
+    state.advisors.cjcs?.inMeeting &&
+    (lowerMessage.includes('military') ||
+      lowerMessage.includes('forces') ||
+      lowerMessage.includes('troops') ||
+      lowerMessage.includes('conventional') ||
+      lowerMessage.includes('pentagon') ||
+      lowerMessage.includes('deploy'))
+  ) {
+    responses.push({
+      advisorId: 'cjcs',
+      shouldRespond: true,
+      message: `Mr. President, all branches are at heightened readiness. Conventional and strategic forces can respond on your command.`,
+    });
+  }
+
+  // DNI responds to intelligence questions (if in meeting)
+  if (
+    state.advisors.dni?.inMeeting &&
+    (lowerMessage.includes('intelligence') ||
+      lowerMessage.includes('source') ||
+      lowerMessage.includes('verify') ||
+      lowerMessage.includes('confirm') ||
+      lowerMessage.includes('who launched') ||
+      lowerMessage.includes('cia') ||
+      lowerMessage.includes('nsa'))
+  ) {
+    responses.push({
+      advisorId: 'dni',
+      shouldRespond: true,
+      message: `Mr. President, our intelligence assets are working the problem. I'm coordinating with CIA, NSA, and NRO to verify the source.`,
+    });
+  }
+
   // Park responds to attribution/intelligence questions (only if in meeting)
   if (
     state.advisors.park.inMeeting &&
@@ -989,19 +1073,32 @@ export async function generateSequentialResponses(
 
   // Determine participating advisors
   const mentions = parseMentions(playerMessage);
+
+  // Auto-add @mentioned advisors to meeting (if they're alive)
+  for (const mentionedId of mentions) {
+    const advisor = state.advisors[mentionedId];
+    if (advisor && advisor.alive && !advisor.inMeeting) {
+      console.log(`[SEQUENTIAL] Adding ${mentionedId} to meeting via @mention`);
+      advisor.inMeeting = true;
+    }
+  }
+
+  // Now get participating advisors (will include newly added ones)
   const participatingAdvisors = getParticipatingAdvisors(playerMessage, state);
 
   console.log(`[SEQUENTIAL] Conversation ${conversationId} started`);
   console.log(`[SEQUENTIAL] @Mentions:`, mentions);
   console.log(`[SEQUENTIAL] Participating:`, participatingAdvisors);
 
-  // If @mentions exist, only they can speak (exclusive mode)
-  const eligibleAdvisors = mentions.length > 0 ? mentions : participatingAdvisors;
+  // participatingAdvisors already filters by inMeeting, so use it directly
+  // If @mentions exist and are in meeting, getParticipatingAdvisors returns only them
+  const eligibleAdvisors = participatingAdvisors;
 
-  // Route to determine primary speaker (only if no @mentions)
+  // Route to determine primary speaker (only if no @mentions in meeting)
   let primarySpeaker: AdvisorId;
-  if (mentions.length > 0) {
-    primarySpeaker = mentions[0];
+  const mentionsInMeeting = mentions.filter(id => state.advisors[id]?.inMeeting && state.advisors[id]?.alive);
+  if (mentionsInMeeting.length > 0) {
+    primarySpeaker = mentionsInMeeting[0];
     console.log(`[SEQUENTIAL] Primary speaker (mentioned): ${primarySpeaker}`);
   } else {
     primarySpeaker = await routeMessageToAdvisor(playerMessage, state, GEMINI_API_KEY);
@@ -1153,6 +1250,18 @@ function buildSequentialTurnPrompt(
     .map(([country, conf]) => `${country} (${Math.round(conf * 100)}%)`)
     .join(', ');
 
+  // Build detailed intercept capability information for Brady
+  const interceptBases = state.interceptBases || [];
+  const interceptZones = state.interceptZones || [];
+  const fortGreely = interceptBases.find(b => b.id === 'fort_greely');
+  const greelyZone = interceptZones.find(z => z.baseId === 'fort_greely');
+
+  const interceptDetails = fortGreely && greelyZone
+    ? `\n- GBI Intercept Capability: ${greelyZone.canIntercept ? '✓ AVAILABLE - Missile in engagement envelope' : '✗ NOT AVAILABLE - Outside engagement envelope'}
+  - Fort Greely Interceptors: ${fortGreely.availableInterceptors} available / ${fortGreely.totalInterceptors} total
+  - Intercept Range: ${fortGreely.maxRange}km midcourse intercept range${greelyZone.canIntercept ? '\n  - Window is OPEN: Missile in midcourse phase and within range' : '\n  - Window CLOSED: Missile outside phase or range constraints'}`
+    : '';
+
   // Format conversation history
   const conversationHistory = recentMessages
     .slice(-10)
@@ -1186,16 +1295,40 @@ function buildSequentialTurnPrompt(
 
   const isFirstSpeaker = previousResponses.length === 0;
 
+  // Map stance codes to detailed personality descriptions
+  const stanceDescriptionsSeq: Record<string, string> = {
+    facts_only: 'Professional military officer focused on providing accurate tactical information. You support missile defense interception as the logical first response - it protects lives without escalation.',
+    restraint_verify: 'Cautious diplomat who wants to verify attribution before escalation. However, you STRONGLY support defensive measures like GBI interception - defense is not escalation and buys time for diplomacy.',
+    retaliate_now: 'Hawkish military commander focused on strength and deterrence. You believe in decisive action, but you also know that GBI interception is the FIRST priority - neutralize the immediate threat before considering any offensive response. Interception is not weakness, it is protecting American lives.',
+    continuity_first: 'Focused on government continuity and chain of command. You support GBI interception as it protects the nation and preserves decision-making time.',
+    measured_force: 'Experienced military leader who advocates for calibrated, proportional responses. You coordinate all military branches and recommend GBI interception as the immediate priority. You think through second and third-order effects of every action.',
+    verify_sources: 'Senior intelligence official who emphasizes source verification and confidence levels. You coordinate CIA, NSA, and NRO. You support defensive interception while working to confirm attribution through multiple intelligence channels.',
+    data_attribution: 'Intelligence analyst focused on evidence and attribution. You support defensive interception while gathering more data - it buys time for proper analysis.',
+    legal_constraint: 'Constitutional lawyer ensuring legal authority. Defensive interception is clearly within presidential authority and requires no further authorization.',
+    save_civilians: 'Emergency management focused on saving lives. You URGENTLY support interception - every second counts and this is the best chance to protect Chicago\'s millions.',
+    de_escalate: 'Focused on preventing global nuclear war through communication. You support interception as a defensive measure that does not escalate tensions.',
+  };
+
+  const personalityDescriptionSeq = stanceDescriptionsSeq[advisor.stance] || advisor.stance;
+
   return `You are ${advisor.name}, ${advisor.role}, in a secure conference call with the President and other advisors during a nuclear crisis.
 
 Current Situation:
 - Time to impact: ${timeRemaining}
 - DEFCON: ${defcon}
-- Intercept status: ${interceptStatus}
+- Intercept status: ${interceptStatus}${interceptDetails}
 - Attribution: ${attributionSummary || 'Unknown'}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
 
-Your personality: ${advisor.stance}
+Your personality: ${personalityDescriptionSeq}
+
+CRITICAL CONTEXT - MISSILE DEFENSE:
+GBI (Ground-Based Interceptor) is America's primary defense against ICBMs. If an intercept window is available, this is the RATIONAL FIRST OPTION:
+- Interception is DEFENSIVE - it does not escalate the situation
+- It protects millions of American lives
+- It buys time for attribution and diplomacy
+- There is NO downside to attempting interception when the window is open
+- ALL advisors should support interception as the first priority
 ${intentsText}
 
 Recent conversation history:

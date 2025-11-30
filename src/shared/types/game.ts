@@ -9,6 +9,8 @@ export type AdvisorId =
   | 'baerington'   // Deputy National Security Advisor
   | 'brady'        // STRATCOM Commander
   | 'secdef'       // Secretary of Defense
+  | 'cjcs'         // Chairman of the Joint Chiefs of Staff
+  | 'dni'          // Director of National Intelligence
   | 'park'         // Cyber/SIGINT Director
   | 'counsel'      // White House Counsel
   | 'fema'         // FEMA Director
@@ -27,7 +29,9 @@ export type OrderType =
   | 'DEPLOY_THAAD'
   | 'CANCEL_ORDER'
   | 'REQUEST_INTEL'
-  | 'CONSULT_CABINET';
+  | 'CONSULT_CABINET'
+  | 'VIEW_SETTINGS'
+  | 'SET_GENDER';
 
 export type MessageRole = 'advisor' | 'player' | 'system';
 
@@ -180,23 +184,32 @@ export interface USPosture {
   interceptZones: InterceptZone[]; // Active intercept zones for current threat
 }
 
+export type HotlineCountry = 'Russia' | 'China' | 'UK' | 'France' | 'NATO' | 'Israel' | 'Japan' | 'SouthKorea';
+
+export interface CountryPosture {
+  nuclearAlertLevel?: string;
+  hairTrigger?: number;
+  hotlineStatus: 'available' | 'contacted' | 'closed';
+  lastMessage?: string;
+  commsStatus?: string;
+  isAlly?: boolean;
+}
+
 export interface ForeignPosture {
-  Russia: {
-    nuclearAlertLevel: string;
-    hairTrigger: number;
-    hotlineStatus: 'available' | 'contacted' | 'closed';
-    lastMessage?: string;
-  };
-  China: {
-    nuclearAlertLevel: string;
-    hairTrigger: number;
-    hotlineStatus: 'available' | 'contacted' | 'closed';
-    lastMessage?: string;
-  };
+  // Adversaries
+  Russia: CountryPosture;
+  China: CountryPosture;
   DPRK: {
     commsStatus: string;
     hairTrigger: number;
   };
+  // Allies (for verification and coordination)
+  UK: CountryPosture;
+  France: CountryPosture;
+  NATO: CountryPosture;
+  Israel: CountryPosture;
+  Japan: CountryPosture;
+  SouthKorea: CountryPosture;
 }
 
 // ============================================================================
@@ -305,7 +318,36 @@ export interface GameOutcome {
   resolutionTime?: number; // T-minus when threat was resolved (intercept/discovered false alarm)
   resolutionMethod?: 'intercept' | 'false_alarm' | 'impact';
   terminalActions?: string[]; // Actions taken during terminal mode
+
+  // Player performance stats
+  playerStats?: {
+    commandCount: number;
+    questionCount: number;
+    broCount: number;
+    yoCount: number;
+    leadershipStyle?: string; // 2-4 word leadership style moniker
+    aiAssessment?: string; // Snarky AI assessment of leadership
+  };
+
+  // AI-generated cinematic images (base64 data URLs)
+  cinematicImages?: {
+    next_day?: string;
+    one_week?: string;
+    one_month?: string;
+    one_year?: string;
+    five_years?: string;
+  };
+
+  // AI-generated cinematic timeline narratives
+  cinematicTimeline?: Array<{
+    title: string;
+    description: string;
+    period: 'next_day' | 'one_week' | 'one_month' | 'one_year' | 'five_years';
+  }>;
 }
+
+// Gender preference type for salutations
+export type GenderPreference = 'male' | 'female' | 'nonbinary';
 
 // ============================================================================
 // CONVERSATION TRACKING (V4 - Redundancy Reduction)
@@ -348,6 +390,8 @@ export interface GameState {
   messages: ChatMessage[];
   eventLog: string[];
   outcome?: GameOutcome;
+  playerMessages?: string[]; // Track all player inputs for end stats
+  genderPreference?: GenderPreference; // User's preferred salutation (defaults to nonbinary)
 
   // V2 additions
   pendingOrders: PendingOrder[];

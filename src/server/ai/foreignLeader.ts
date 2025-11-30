@@ -1,5 +1,6 @@
 import { GameState } from '../../shared/types/api';
 import { HotlineDialogue } from '../../shared/types/game';
+import { getSalutation } from '../utils/salutation';
 
 interface ForeignLeaderContext {
   country: 'Russia' | 'China' | 'DPRK';
@@ -157,10 +158,10 @@ export async function generateForeignLeaderResponse(
     // Call Gemini API
     if (!apiKey) {
       console.error('[FOREIGN LEADER] No Gemini API key configured');
-      return getFallbackResponse(country, playerMessage);
+      return getFallbackResponse(gameState, country, playerMessage);
     }
 
-    const response = await fetchFn('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent', {
+    const response = await fetchFn('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -187,18 +188,19 @@ export async function generateForeignLeaderResponse(
     }
 
     console.error('[FOREIGN LEADER] Invalid Gemini response structure:', data);
-    return getFallbackResponse(country, playerMessage);
+    return getFallbackResponse(gameState, country, playerMessage);
   } catch (error) {
     console.error('[FOREIGN LEADER] Error generating response:', error);
-    return getFallbackResponse(country, playerMessage);
+    return getFallbackResponse(gameState, country, playerMessage);
   }
 }
 
 /**
  * Fallback responses if AI fails
  */
-function getFallbackResponse(country: string, playerMessage: string): string {
+function getFallbackResponse(gameState: GameState, country: string, playerMessage: string): string {
   const msg = playerMessage.toLowerCase();
+  const mrPresident = getSalutation(gameState.genderPreference, true);
 
   if (msg.includes('responsible') || msg.includes('launch')) {
     return `${country} categorically denies any involvement in this incident. We are monitoring the situation closely.`;
@@ -216,5 +218,5 @@ function getFallbackResponse(country: string, playerMessage: string): string {
     return `Our forces remain at current readiness. We will not lower our guard while the situation remains unclear.`;
   }
 
-  return `We acknowledge your message, Mr. President. ${country} maintains its position and urges careful deliberation before any action is taken.`;
+  return `We acknowledge your message, ${mrPresident}. ${country} maintains its position and urges careful deliberation before any action is taken.`;
 }

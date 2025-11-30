@@ -1,5 +1,6 @@
 import { redis } from '@devvit/web/server';
 import { GameState, GameConfig, ChatMessage, GameOutcome } from '../../shared/types/api';
+import { GenderPreference } from '../../shared/types/game';
 import { createInitialState } from './scenarios';
 
 // Session expires after 2 hours of inactivity
@@ -169,4 +170,45 @@ export function sanitizeStateForClient(state: GameState): GameState {
   };
 
   return sanitized;
+}
+
+/**
+ * Get Redis key for user gender preference
+ */
+function getUserGenderKey(userId: string): string {
+  return `user:${userId}:gender_preference`;
+}
+
+/**
+ * Get user's gender preference from Redis
+ * @param userId - Reddit user ID
+ * @returns Gender preference or 'male' (default)
+ */
+export async function getUserGenderPreference(userId: string): Promise<GenderPreference> {
+  const preference = await redis.get(getUserGenderKey(userId));
+
+  if (!preference) {
+    return 'male'; // Default to male
+  }
+
+  // Validate the preference
+  if (preference === 'male' || preference === 'female' || preference === 'nonbinary') {
+    return preference as GenderPreference;
+  }
+
+  console.warn(`Invalid gender preference for user ${userId}: ${preference}. Defaulting to male.`);
+  return 'male';
+}
+
+/**
+ * Set user's gender preference in Redis
+ * @param userId - Reddit user ID
+ * @param preference - Gender preference to store
+ */
+export async function setUserGenderPreference(
+  userId: string,
+  preference: GenderPreference
+): Promise<void> {
+  await redis.set(getUserGenderKey(userId), preference);
+  console.log(`[GENDER PREFERENCE] Updated for user ${userId}: ${preference}`);
 }

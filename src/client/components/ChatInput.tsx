@@ -7,36 +7,50 @@ interface ChatInputProps {
   onSendMessage: (message: string) => void;
   advisors: Record<string, Advisor>;
   disabled?: boolean;
+  value?: string;
+  onValueChange?: (value: string) => void;
 }
 
 // Define autocomplete suggestions
 const ADVISOR_SUGGESTIONS: AutocompleteSuggestion[] = [
-  { value: '@walker', label: '@walker', description: 'Capt. Olivia Walker - Situation Room Watch Officer', category: 'advisor' },
-  { value: '@baerington', label: '@baerington', description: 'Jake Baerington - Deputy National Security Advisor', category: 'advisor' },
-  { value: '@brady', label: '@brady', description: 'Gen. Anthony Brady - STRATCOM Commander', category: 'advisor' },
-  { value: '@secdef', label: '@secdef', description: 'Raymond Hayes - Secretary of Defense', category: 'advisor' },
-  { value: '@park', label: '@park', description: 'Anna Park - Director of Cyber Intelligence', category: 'advisor' },
-  { value: '@counsel', label: '@counsel', description: 'Michael Chen - White House Counsel', category: 'advisor' },
-  { value: '@fema', label: '@fema', description: 'Sarah Martinez - FEMA Administrator', category: 'advisor' },
-  { value: '@foreign', label: '@foreign', description: 'Foreign Contact - International Communications', category: 'advisor' },
+  { value: '@walker', label: '@walker', description: 'Lt. Cmdr. Elena Torres - Situation Room Watch Officer', category: 'advisor' },
+  { value: '@baerington', label: '@baerington', description: 'Dr. Marcus Sullivan - National Security Advisor', category: 'advisor' },
+  { value: '@brady', label: '@brady', description: 'Gen. David Chen - STRATCOM Commander', category: 'advisor' },
+  { value: '@secdef', label: '@secdef', description: 'Robert Kimball - Secretary of Defense', category: 'advisor' },
+  { value: '@cjcs', label: '@cjcs', description: 'Gen. Patricia Hayes - Chairman of the Joint Chiefs', category: 'advisor' },
+  { value: '@dni', label: '@dni', description: 'James Morrison - Director of National Intelligence', category: 'advisor' },
+  { value: '@park', label: '@park', description: 'Dr. Yuki Tanaka - Director of Cyber Intelligence', category: 'advisor' },
+  { value: '@counsel', label: '@counsel', description: 'Katherine Walsh - White House Counsel', category: 'advisor' },
+  { value: '@fema', label: '@fema', description: 'Michael Rivera - FEMA Administrator', category: 'advisor' },
 ];
 
 const SLASH_COMMANDS: AutocompleteSuggestion[] = [
-  { value: '/intercept', label: '/intercept', description: 'Authorize missile intercept', category: 'military' },
-  { value: '/defcon 1', label: '/defcon 1', description: 'Set DEFCON level to 1', category: 'military' },
-  { value: '/strike', label: '/strike', description: 'Conventional strike (requires target)', category: 'military' },
+  { value: '/intercept', label: '/intercept', description: 'Authorize GBI missile intercept', category: 'military' },
+  { value: '/defcon', label: '/defcon', description: 'Set DEFCON level (1-5)', category: 'military' },
   { value: '/thaad', label: '/thaad', description: 'Deploy THAAD missile defense', category: 'military' },
-  { value: '/nuke', label: '/nuke', description: 'Nuclear retaliation (requires target + code)', category: 'nuclear' },
-  { value: '/hotline russia', label: '/hotline russia', description: 'Open hotline to Russia', category: 'diplomatic' },
-  { value: '/hotline china', label: '/hotline china', description: 'Open hotline to China', category: 'diplomatic' },
-  { value: '/alert', label: '/alert', description: 'Warn the public', category: 'domestic' },
-  { value: '/evacuate', label: '/evacuate', description: 'Order evacuation', category: 'domestic' },
+  { value: '/nuke', label: '/nuke', description: 'Nuclear strike (+ code + country)', category: 'nuclear' },
+  { value: '/strike', label: '/strike', description: 'Conventional strike (+ target)', category: 'military' },
+  { value: '/hotline', label: '/hotline', description: 'Open hotline (+ country)', category: 'diplomatic' },
+  { value: '/alert', label: '/alert', description: 'Issue public warning', category: 'domestic' },
+  { value: '/evacuate', label: '/evacuate', description: 'Order city evacuation', category: 'domestic' },
   { value: '/cog', label: '/cog', description: 'Activate Continuity of Government', category: 'domestic' },
   { value: '/cabinet', label: '/cabinet', description: 'Consult cabinet members', category: 'domestic' },
+  { value: '/settings', label: '/settings', description: 'View current settings', category: 'settings' },
+  { value: '/gender', label: '/gender', description: 'Set salutation (male/female/nonbinary)', category: 'settings' },
 ];
 
-export function ChatInput({ onSendMessage, advisors, disabled }: ChatInputProps) {
-  const [message, setMessage] = useState('');
+export function ChatInput({ onSendMessage, advisors, disabled, value, onValueChange }: ChatInputProps) {
+  const [internalMessage, setInternalMessage] = useState('');
+
+  // Support both controlled and uncontrolled modes
+  const message = value !== undefined ? value : internalMessage;
+  const setMessage = (newValue: string) => {
+    if (onValueChange) {
+      onValueChange(newValue);
+    } else {
+      setInternalMessage(newValue);
+    }
+  };
   const [showParticipants, setShowParticipants] = useState(false);
   const [autocomplete, setAutocomplete] = useState<{
     active: boolean;
@@ -54,8 +68,9 @@ export function ChatInput({ onSendMessage, advisors, disabled }: ChatInputProps)
 
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const advisorCount = Object.keys(advisors).length;
-  const participantCount = advisorCount + 1; // +1 for player
+  // Only count advisors who are actually in the meeting
+  const inMeetingCount = Object.values(advisors).filter(a => a.inMeeting && a.alive).length;
+  const participantCount = inMeetingCount + 1; // +1 for player
 
   // Update autocomplete suggestions based on input
   useEffect(() => {

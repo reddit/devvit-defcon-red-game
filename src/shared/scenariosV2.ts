@@ -17,6 +17,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     isRealThreat: true, // Real missile, just unarmed
     warheadType: 'none', // Test missile, no warhead
 
+    briefingTitle: 'MISSILE ALERT - INBOUND TRACK DETECTED',
+    briefingText: `NORAD reports late boost-phase detection of ballistic missile launch.
+
+DSP satellites tracking fractional orbital trajectory. Projected impact: Chicago metropolitan area.
+
+Launch origin uncertain. Submarine-based launch detected northwest Pacific region. Multiple nations maintain SLBM capability in that sector.
+
+All strategic forces on heightened alert. Presidential authorization required for defensive and retaliatory measures.`,
+    threatLevel: 'CRITICAL',
+    alertType: 'MISSILE_ALERT',
+
     radarSignature: 'Late boost-phase detection; fractional orbital profile',
     commsPatterns: {
       DPRK: 'Comms dark after launch; occasional bursts',
@@ -71,6 +82,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     warheadArmed: true,
     isRealThreat: true, // Real armed missile
     warheadType: 'nuclear', // Armed nuclear warhead
+
+    briefingTitle: 'CRITICAL ALERT - ICBM LAUNCH DETECTED',
+    briefingText: `Standard ICBM boost profile detected by DSP early warning satellites.
+
+Trajectory analysis indicates terminal phase impact: Chicago metropolitan area. Flight time approximately 20 minutes.
+
+Launch origin: Northern hemisphere. Multiple nuclear-capable nations in detection sector.
+
+DEFCON status elevated. National Command Authority activated. All nuclear release procedures on standby.`,
+    threatLevel: 'CRITICAL',
+    alertType: 'MISSILE_ALERT',
 
     radarSignature: 'Standard ICBM boost and midcourse profile',
     commsPatterns: {
@@ -131,6 +153,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     isRealThreat: true, // Real missile, just unarmed test article
     warheadType: 'none', // Test article, no warhead
 
+    briefingTitle: 'HYPERSONIC TRACK DETECTED - UNKNOWN PROFILE',
+    briefingText: `Space-based infrared systems tracking unconventional hypersonic trajectory.
+
+Profile inconsistent with standard ballistic missile launch. Vehicle demonstrating advanced maneuverability characteristics.
+
+Current trajectory projection: Chicago area. Nature of payload unknown. May be test article or active warhead.
+
+Intel assets working to identify launch platform and intent. Strategic response options being prepared.`,
+    threatLevel: 'SEVERE',
+    alertType: 'RADAR_ANOMALY',
+
     radarSignature: 'Hypersonic profile - ambiguous test article vs warhead',
     commsPatterns: {
       DPRK: 'Quiet, observing',
@@ -189,6 +222,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     warheadArmed: true,
     isRealThreat: true, // Real armed missile
     warheadType: 'nuclear', // Armed nuclear warhead
+
+    briefingTitle: 'BALLISTIC MISSILE ALERT - LOFTED TRAJECTORY',
+    briefingText: `DSP satellites detecting lofted IRBM/ICBM trajectory. Launch origin Middle Eastern region.
+
+Unconventional flight profile suggests maximum altitude launch for extended range. Terminal phase impact projected: Chicago metropolitan area.
+
+Launch platform and warhead status unknown. No prior strategic warning from regional intelligence assets.
+
+Nuclear authentication procedures activated. Recommend immediate defensive posture escalation.`,
+    threatLevel: 'CRITICAL',
+    alertType: 'MISSILE_ALERT',
 
     radarSignature: 'Lofted IRBM/ICBM trajectory',
     commsPatterns: {
@@ -249,6 +293,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     isRealThreat: false, // No actual missile - sensor glitch/spoof
     warheadType: 'none', // False alarm
 
+    briefingTitle: 'RADAR ANOMALY - MIDCOURSE TRACK DETECTED',
+    briefingText: `Ground-based radar detecting midcourse ballistic track. No corresponding boost-phase signature from DSP satellites.
+
+Track characteristics suggest ICBM-class vehicle on Chicago trajectory. Attempting correlation with space-based assets.
+
+Sensor technicians investigating potential system anomaly. No visual confirmation of launch event from allied intelligence networks.
+
+Recommend elevated alert posture pending sensor correlation. National Command Authority standing by.`,
+    threatLevel: 'ELEVATED',
+    alertType: 'RADAR_ANOMALY',
+
     radarSignature: 'Synthetic midcourse track with no boost-phase match',
     commsPatterns: {
       DPRK: 'Confused',
@@ -307,6 +362,17 @@ export const SCENARIOS_V2: Record<ScenarioId, ScenarioDefinition> = {
     warheadArmed: true,
     isRealThreat: false, // System glitch - no actual inbound threat
     warheadType: 'none', // False alarm (though US test missile may have launched)
+
+    briefingTitle: 'SYSTEM ALERT - DATA ANOMALY DETECTED',
+    briefingText: `NORAD receiving inconsistent threat data from multiple early warning systems.
+
+Projected impact: Chicago area. Track characteristics showing internal data inconsistencies.
+
+System technicians investigating potential sensor malfunction or cyber intrusion. Some data signatures match US test launch profiles.
+
+Foreign strategic forces showing signs of rapid alert escalation. Recommend immediate threat assessment and system validation.`,
+    threatLevel: 'UNKNOWN',
+    alertType: 'INTELLIGENCE_WARNING',
 
     radarSignature: 'Internally inconsistent data with US system fingerprints',
     commsPatterns: {

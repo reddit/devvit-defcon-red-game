@@ -23,10 +23,19 @@ export function parseMentions(message: string): AdvisorId[] {
     '@brady': 'brady',
     '@general': 'brady',
     '@anthony': 'brady',
+    '@stratcom': 'brady',
     '@secdef': 'secdef',
     '@hayes': 'secdef',
     '@raymond': 'secdef',
     '@secretary': 'secdef',
+    '@cjcs': 'cjcs',
+    '@thompson': 'cjcs',
+    '@marcus': 'cjcs',
+    '@chairman': 'cjcs',
+    '@jointchiefs': 'cjcs',
+    '@dni': 'dni',
+    '@victoria': 'dni',
+    '@intelligence': 'dni',
     '@park': 'park',
     '@anna': 'park',
     '@cyber': 'park',
@@ -61,9 +70,16 @@ export function detectRoleKeywords(message: string): AdvisorId[] {
 
   // Military/tactical keywords → Brady (STRATCOM)
   if (
-    lowerMessage.match(/\b(military|stratcom|nuclear|bomber|icbm|missile|strike|retaliat|attack|defense|tactical)\b/)
+    lowerMessage.match(/\b(stratcom|nuclear|bomber|icbm|missile|strike|retaliat|attack)\b/)
   ) {
     suggestions.push('brady');
+  }
+
+  // Joint Chiefs / military coordination → CJCS
+  if (
+    lowerMessage.match(/\b(military|joint\s*chief|pentagon|armed\s*forces|troops|conventional|deploy|assets|readiness)\b/)
+  ) {
+    suggestions.push('cjcs');
   }
 
   // Watch officer/tracking keywords → Walker
@@ -87,9 +103,16 @@ export function detectRoleKeywords(message: string): AdvisorId[] {
     suggestions.push('secdef');
   }
 
+  // Intelligence/sources → DNI
+  if (
+    lowerMessage.match(/\b(intelligence|cia|nsa|source|asset|humint|sigint|intercept|verify|confirm|who\s*(launched|fired|is\s*behind))\b/)
+  ) {
+    suggestions.push('dni');
+  }
+
   // Cyber/attribution → Park
   if (
-    lowerMessage.match(/\b(cyber|hack|attribution|sigint|forensic|evidence|digital|intel|analysis)\b/)
+    lowerMessage.match(/\b(cyber|hack|attribution|forensic|evidence|digital|malware|spoof)\b/)
   ) {
     suggestions.push('park');
   }
@@ -114,36 +137,50 @@ export function detectRoleKeywords(message: string): AdvisorId[] {
 /**
  * Route message to determine primary speaker
  * Uses AI to analyze intent and select best advisor
+ * Only returns advisors who are in the meeting
  */
 export async function routeMessageToAdvisor(
   message: string,
   state: GameState,
   geminiApiKey?: string
 ): Promise<AdvisorId> {
-  // Check for explicit @mentions first
+  // Helper to check if advisor can speak
+  const canSpeak = (id: AdvisorId) => state.advisors[id]?.inMeeting && state.advisors[id]?.alive;
+
+  // Check for explicit @mentions first (they get added to meeting elsewhere)
   const mentions = parseMentions(message);
-  if (mentions.length > 0) {
-    return mentions[0]; // Return first mentioned advisor
+  const mentionsInMeeting = mentions.filter(canSpeak);
+  if (mentionsInMeeting.length > 0) {
+    return mentionsInMeeting[0];
   }
 
-  // Use role keyword detection as fallback
+  // Use role keyword detection as fallback - only consider in-meeting advisors
   const keywordSuggestions = detectRoleKeywords(message);
-  if (keywordSuggestions.length > 0) {
-    return keywordSuggestions[0];
+  const suggestionsInMeeting = keywordSuggestions.filter(canSpeak);
+  if (suggestionsInMeeting.length > 0) {
+    return suggestionsInMeeting[0];
   }
 
   // If no keywords match, use AI routing (if available)
   if (geminiApiKey) {
     try {
       const routed = await routeWithAI(message, state, geminiApiKey);
-      return routed;
+      if (canSpeak(routed)) {
+        return routed;
+      }
     } catch (error) {
       console.error('AI routing failed:', error);
     }
   }
 
-  // Final fallback: default to Walker (situation room watch officer)
-  return 'walker';
+  // Final fallback: default to Walker if in meeting, otherwise first in-meeting advisor
+  if (canSpeak('walker')) {
+    return 'walker';
+  }
+
+  // Find any in-meeting advisor
+  const inMeetingAdvisors = (Object.keys(state.advisors) as AdvisorId[]).filter(canSpeak);
+  return inMeetingAdvisors[0] || 'walker'; // Fallback to walker as absolute last resort
 }
 
 /**
@@ -187,7 +224,7 @@ Respond with JSON:
 }`;
 
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

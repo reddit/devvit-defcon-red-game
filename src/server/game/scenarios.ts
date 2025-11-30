@@ -2,6 +2,7 @@ import { GameState, GameConfig, AdvisorId } from '../../shared/types/api';
 import { Missile, MissileType, MissileCountry, MissileStatus, InterceptBase } from '../../shared/types/game';
 import { selectScenarioV2, generateLaunchCode } from '../../shared/scenariosV2';
 import { GBI_BASES } from './interceptGeometry';
+import { getSalutation } from '../utils/salutation';
 
 /**
  * Create initial game state for a new session
@@ -20,26 +21,59 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
   };
 
   // Generate initial threat description from scenario
-  const initialMessage = `Sir, NORAD reports ballistic object inbound to Chicago. ${scenario.radarSignature}`;
+  // Note: Using undefined defaults to male salutation since gender preference is loaded after session creation
+  const initialMessage = `${getSalutation(undefined, false)}, NORAD reports ballistic object inbound to Chicago. ${scenario.radarSignature}`;
 
   // Apply scenario's foreign posture modifiers to base values
   const baseHairTrigger = { Russia: 0.3, China: 0.25, DPRK: 0.7 };
   const foreignPosture = {
+    // Adversaries
     Russia: {
       nuclearAlertLevel: 'elevated',
       hairTrigger: baseHairTrigger.Russia + (scenario.foreignPostureModifiers.Russia.hairTriggerMod || 0),
       hotlineStatus: 'available' as const,
+      isAlly: false,
     },
     China: {
       nuclearAlertLevel: 'elevated',
       hairTrigger: baseHairTrigger.China + (scenario.foreignPostureModifiers.China.hairTriggerMod || 0),
       hotlineStatus: 'available' as const,
+      isAlly: false,
     },
     DPRK: {
       commsStatus: scenario.commsPatterns.DPRK.includes('dark') ? 'dark' : 'available',
       hairTrigger: baseHairTrigger.DPRK + (scenario.foreignPostureModifiers.DPRK.hairTriggerMod || 0),
     },
+    // Allies - for verification and coordination
+    UK: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    France: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    NATO: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    Israel: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    Japan: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    SouthKorea: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
   };
+
+  // Total ICBM flight time is always 31 minutes - game starts mid-flight
+  const TOTAL_FLIGHT_TIME_SECONDS = 31 * 60; // 1860 seconds
+  const elapsedFlightTime = TOTAL_FLIGHT_TIME_SECONDS - initialTimeSeconds;
 
   // Create initial state
   const state: GameState = {
@@ -89,7 +123,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
     advisors: {
       walker: {
         id: 'walker' as AdvisorId,
-        name: 'Capt. Olivia Walker',
+        name: 'Lt. Cmdr. Elena Torres',
         role: 'Situation Room Watch Officer',
         stress: 0.3,
         loyalty: 0.85,
@@ -99,8 +133,8 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
       baerington: {
         id: 'baerington' as AdvisorId,
-        name: 'Jake Baerington',
-        role: 'Deputy National Security Advisor',
+        name: 'Dr. Marcus Sullivan',
+        role: 'National Security Advisor',
         stress: 0.4,
         loyalty: 0.7,
         stance: 'restraint_verify',
@@ -109,7 +143,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
       brady: {
         id: 'brady' as AdvisorId,
-        name: 'Gen. Anthony Brady',
+        name: 'Gen. David Chen',
         role: 'STRATCOM Commander',
         stress: 0.25,
         loyalty: 0.65,
@@ -119,7 +153,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
       secdef: {
         id: 'secdef' as AdvisorId,
-        name: 'Raymond Hayes',
+        name: 'Robert Kimball',
         role: 'Secretary of Defense',
         stress: 0.35,
         loyalty: 0.8,
@@ -127,9 +161,29 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         alive: true,
         inMeeting: true, // Core advisor - in meeting from start
       },
+      cjcs: {
+        id: 'cjcs' as AdvisorId,
+        name: 'Gen. Patricia Hayes',
+        role: 'Chairman of the Joint Chiefs of Staff',
+        stress: 0.3,
+        loyalty: 0.75,
+        stance: 'measured_force',
+        alive: true,
+        inMeeting: true, // Core advisor - in meeting from start
+      },
+      dni: {
+        id: 'dni' as AdvisorId,
+        name: 'James Morrison',
+        role: 'Director of National Intelligence',
+        stress: 0.35,
+        loyalty: 0.8,
+        stance: 'verify_sources',
+        alive: true,
+        inMeeting: false, // Can be called in for intelligence briefing
+      },
       park: {
         id: 'park' as AdvisorId,
-        name: 'Anna Park',
+        name: 'Dr. Yuki Tanaka',
         role: 'Director of Cyber Intelligence',
         stress: 0.4,
         loyalty: 0.75,
@@ -139,7 +193,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
       counsel: {
         id: 'counsel' as AdvisorId,
-        name: 'Michael Chen',
+        name: 'Katherine Walsh',
         role: 'White House Counsel',
         stress: 0.5,
         loyalty: 0.85,
@@ -149,7 +203,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
       fema: {
         id: 'fema' as AdvisorId,
-        name: 'Sarah Martinez',
+        name: 'Michael Rivera',
         role: 'FEMA Administrator',
         stress: 0.45,
         loyalty: 0.7,
@@ -182,7 +236,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         timestamp: Date.now() + 100,
         role: 'advisor',
         from: 'walker',
-        content: `Sir, this is Captain Walker, Situation Room Watch Officer. ${scenario.radarSignature}. We're tracking the object with all available sensors. Chicago is the projected impact point. Current ETA: ${Math.floor(initialTimeSeconds / 60)} minutes.`,
+        content: `${getSalutation(undefined, false)}, this is Captain Walker, Situation Room Watch Officer. ${scenario.radarSignature}. We're tracking the object with all available sensors. Chicago is the projected impact point. Current ETA: ${Math.floor(initialTimeSeconds / 60)} minutes.`,
         tMinus: initialTimeSeconds,
       },
       {
@@ -190,7 +244,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         timestamp: Date.now() + 200,
         role: 'advisor',
         from: 'baerington',
-        content: `Mr. President, Jake Baerington here. Attribution is still developing. We need to avoid premature action that could trigger miscalculation. Diplomatic channels are standing by.`,
+        content: `${getSalutation(undefined, true)}, Jake Baerington here. Attribution is still developing. We need to avoid premature action that could trigger miscalculation. Diplomatic channels are standing by.`,
         tMinus: initialTimeSeconds,
       },
       {
@@ -198,7 +252,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         timestamp: Date.now() + 300,
         role: 'advisor',
         from: 'brady',
-        content: `Sir, General Brady, STRATCOM. Nuclear forces are at DEFCON 2. We have response options prepared. Standing by for your orders, Mr. President.`,
+        content: `${getSalutation(undefined, false)}, General Brady, STRATCOM. Nuclear forces are at DEFCON 2. We have response options prepared. Standing by for your orders, ${getSalutation(undefined, true)}.`,
         tMinus: initialTimeSeconds,
       },
     ],
@@ -231,7 +285,8 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         id: 'missile_threat_primary',
         type: 'threat' as MissileType,
         country: 'Unknown' as MissileCountry,
-        launchedAt: Date.now(),
+        // Calculate launchedAt so missile appears at correct position mid-flight
+        launchedAt: Date.now() - (elapsedFlightTime * 1000),
         launchedAtTMinus: initialTimeSeconds,
 
         // Origin with high uncertainty covering Russia/China/DPRK region
@@ -248,7 +303,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
         },
 
         timeToImpact: initialTimeSeconds,
-        totalFlightTime: initialTimeSeconds, // Assumes missile launched at T-initial
+        totalFlightTime: TOTAL_FLIGHT_TIME_SECONDS, // Fixed 31-minute flight time
 
         status: 'inFlight' as MissileStatus,
         warheadAssessment: scenario.warheadArmed ? 'nuclear' : 'unknown',
@@ -270,6 +325,9 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
     // V5 - Sequential conversation threading
     currentConversationId: undefined,
     turnCount: 0,
+
+    // Player message tracking for end stats
+    playerMessages: [],
   };
 
   return state;

@@ -1,10 +1,100 @@
-import { GameState, Order, ChatMessage, HotlineDialogue } from '../../shared/types/api';
-import { Missile, MissileType, MissileCountry, MissileStatus } from '../../shared/types/game';
+import { GameState, Order, ChatMessage, HotlineDialogue, GenderPreference } from '../../shared/types/api';
+import { Missile, MissileType, MissileCountry, MissileStatus, InterceptBase } from '../../shared/types/game';
 import {
   selectBestInterceptBase,
-  calculateMissilePosition,
-  calculateInterceptTime,
+  calculateInterceptRendezvous,
 } from './interceptGeometry';
+import { getGenderDisplayName, getSalutation } from '../utils/salutation';
+
+/**
+ * Launch interceptors from a base (reusable helper for manual and auto-launch)
+ * Returns the number of interceptors launched
+ */
+export function launchInterceptors(
+  state: GameState,
+  selectedBase: InterceptBase,
+  threatMissile: Missile,
+  count: number,
+  isAutoLaunch: boolean = false
+): number {
+  const primaryTrack = state.threatTracks[0];
+  if (!primaryTrack) return 0;
+
+  // Mark track status
+  primaryTrack.interceptStatus = 'launched';
+
+  // Initialize arrays if needed
+  if (!state.interceptLaunches) state.interceptLaunches = [];
+  if (!state.missiles) state.missiles = [];
+
+  // Calculate intercept rendezvous - where GBI and threat will meet
+  const rendezvous = calculateInterceptRendezvous(selectedBase.location, threatMissile, Date.now());
+  if (!rendezvous) {
+    console.error('Failed to calculate intercept rendezvous');
+    return 0;
+  }
+  const { interceptPoint, timeToIntercept } = rendezvous;
+
+  // Launch interceptors
+  for (let i = 0; i < count; i++) {
+    const interceptId = `intercept_${Date.now()}_${i}`;
+
+    // Legacy format (for backward compatibility)
+    state.interceptLaunches.push({
+      id: interceptId,
+      launchedAt: Date.now(),
+      launchedAtTMinus: state.clock.tMinusSeconds,
+      timeToImpact: timeToIntercept,
+      status: 'inFlight',
+      threatTrackId: primaryTrack.id || primaryTrack.trackId,
+    });
+
+    // V3 unified format
+    const interceptMissile: Missile = {
+      id: interceptId,
+      type: 'intercept' as MissileType,
+      country: 'USA' as MissileCountry,
+      launchedAt: Date.now(),
+      launchedAtTMinus: state.clock.tMinusSeconds,
+
+      origin: selectedBase.location,
+      target: interceptPoint, // This is now the calculated rendezvous point
+
+      timeToImpact: timeToIntercept,
+      totalFlightTime: timeToIntercept,
+
+      status: 'inFlight' as MissileStatus,
+      warheadAssessment: 'conventional',
+
+      targetMissileId: threatMissile.id,
+      description: `GBI interceptor #${i + 1} from ${selectedBase.name}`,
+    };
+    state.missiles.push(interceptMissile);
+  }
+
+  // Deduct interceptors from base inventory
+  selectedBase.availableInterceptors -= count;
+
+  // Log the action
+  const launchSource = isAutoLaunch ? 'AUTO-LAUNCH' : 'Launch authorized';
+  const message: ChatMessage = {
+    id: `msg_${Date.now()}_intercept`,
+    timestamp: Date.now(),
+    role: 'system',
+    from: 'walker',
+    content: `🚀 GBI ${launchSource} - ${selectedBase.name} engaging threat. ${count} interceptor${count > 1 ? 's' : ''} away. Time to intercept: ${timeToIntercept} seconds.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(message);
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: ${count} GBI interceptors ${isAutoLaunch ? 'auto-' : ''}launched from ${selectedBase.name}`
+  );
+
+  // Effects: reduces panic slightly, shows action
+  state.domestic.panicLevel = Math.max(0, state.domestic.panicLevel - 0.05);
+
+  return count;
+}
 
 /**
  * Apply a player order to the game state
@@ -32,6 +122,10 @@ export function applyOrder(state: GameState, order: Order): { success: boolean; 
         return authorizeContinuity(state, order);
       case 'CONSULT_CABINET':
         return consultCabinet(state, order);
+      case 'VIEW_SETTINGS':
+        return viewSettings(state, order);
+      case 'SET_GENDER':
+        return setGender(state, order);
       default:
         return { success: false, message: `Unknown order type: ${order.orderType}` };
     }
@@ -102,9 +196,8 @@ function authorizeIntercept(state: GameState, order: Order): { success: boolean;
     return { success: false, message: 'No threat track to intercept' };
   }
 
-  if (primaryTrack.interceptStatus !== 'none') {
-    return { success: false, message: 'Intercept already attempted or in progress' };
-  }
+  // Allow multiple intercept launches - don't block if already launched
+  // (The president may decide to send more interceptors)
 
   // Get primary threat missile
   const primaryThreatMissile = state.missiles?.find((m) => m.type === 'threat' && m.status === 'inFlight');
@@ -170,72 +263,7 @@ function authorizeIntercept(state: GameState, order: Order): { success: boolean;
   }
 
   // === INTERCEPT AUTHORIZED ===
-  primaryTrack.interceptStatus = 'launched';
-
-  // Initialize arrays if needed
-  if (!state.interceptLaunches) state.interceptLaunches = [];
-  if (!state.missiles) state.missiles = [];
-
-  // Calculate intercept point (current missile position)
-  const interceptPoint = calculateMissilePosition(primaryThreatMissile, Date.now());
-  const interceptTime = calculateInterceptTime(selectedBase.location, interceptPoint);
-
-  // Launch interceptors
-  for (let i = 0; i < requestedCount; i++) {
-    const interceptId = `intercept_${Date.now()}_${i}`;
-
-    // Legacy format (for backward compatibility)
-    state.interceptLaunches.push({
-      id: interceptId,
-      launchedAt: Date.now(),
-      launchedAtTMinus: state.clock.tMinusSeconds,
-      timeToImpact: Math.round(interceptTime),
-      status: 'inFlight',
-      threatTrackId: primaryTrack.id || primaryTrack.trackId,
-    });
-
-    // V3 unified format
-    const interceptMissile: Missile = {
-      id: interceptId,
-      type: 'intercept' as MissileType,
-      country: 'USA' as MissileCountry,
-      launchedAt: Date.now(),
-      launchedAtTMinus: state.clock.tMinusSeconds,
-
-      origin: selectedBase.location,
-      target: interceptPoint,
-
-      timeToImpact: Math.round(interceptTime),
-      totalFlightTime: Math.round(interceptTime),
-
-      status: 'inFlight' as MissileStatus,
-      warheadAssessment: 'conventional',
-
-      targetMissileId: primaryThreatMissile.id,
-      description: `GBI interceptor #${i + 1} from ${selectedBase.name}`,
-    };
-    state.missiles.push(interceptMissile);
-  }
-
-  // Deduct interceptors from base inventory
-  selectedBase.availableInterceptors -= requestedCount;
-
-  // Log the action
-  const message: ChatMessage = {
-    id: `msg_${Date.now()}_intercept`,
-    timestamp: Date.now(),
-    role: 'advisor',
-    from: 'walker',
-    content: `GBI launch authorized from ${selectedBase.name}. ${requestedCount} interceptor${requestedCount > 1 ? 's' : ''} away. Time to intercept approximately ${Math.round(interceptTime)} seconds.`,
-    tMinus: state.clock.tMinusSeconds,
-  };
-  state.messages.push(message);
-  state.eventLog.push(
-    `T-${state.clock.tMinusSeconds}s: ${requestedCount} GBI interceptors launched from ${selectedBase.name}`
-  );
-
-  // Effects: reduces panic slightly, shows action
-  state.domestic.panicLevel = Math.max(0, state.domestic.panicLevel - 0.05);
+  launchInterceptors(state, selectedBase, primaryThreatMissile, requestedCount, false);
 
   return {
     success: true,
@@ -280,11 +308,23 @@ function warnPublic(state: GameState, _order: Order): { success: boolean; messag
 function openHotline(state: GameState, order: Order): { success: boolean; message: string } {
   const { nation } = order.payload as { nation: string };
 
-  if (!nation || !['Russia', 'China'].includes(nation)) {
-    return { success: false, message: 'Invalid nation specified' };
+  // All available countries for hotline
+  const adversaries = ['Russia', 'China'];
+  const allies = ['UK', 'France', 'NATO', 'Israel', 'Japan', 'SouthKorea'];
+  const validCountries = [...adversaries, ...allies];
+
+  if (!nation || !validCountries.includes(nation)) {
+    return {
+      success: false,
+      message: `Invalid country "${nation || '(none)'}". Available hotlines:\n• Adversaries: ${adversaries.join(', ')}\n• Allies: ${allies.join(', ')}`
+    };
   }
 
-  const foreignState = state.foreignPosture[nation as 'Russia' | 'China'];
+  // Check if this country exists in foreign posture and has hotline capability
+  const foreignState = state.foreignPosture[nation as keyof typeof state.foreignPosture];
+  if (!foreignState || !('hotlineStatus' in foreignState)) {
+    return { success: false, message: `Cannot contact ${nation} - no hotline available` };
+  }
 
   if (foreignState.hotlineStatus === 'contacted') {
     return { success: false, message: `Hotline to ${nation} already open` };
@@ -305,14 +345,18 @@ function openHotline(state: GameState, order: Order): { success: boolean; messag
   }
   state.activeHotlines.push(hotlineDialogue);
 
-  // Effects: Reduces hairTrigger slightly
-  foreignState.hairTrigger = Math.max(0, foreignState.hairTrigger - 0.1);
+  // Effects: Reduces hairTrigger slightly (only for adversaries)
+  if ('hairTrigger' in foreignState && typeof foreignState.hairTrigger === 'number') {
+    foreignState.hairTrigger = Math.max(0, foreignState.hairTrigger - 0.1);
+  }
 
   // Baerington approves diplomacy
   state.advisors.baerington.loyalty = Math.min(1.0, state.advisors.baerington.loyalty + 0.03);
 
-  // Brady may be skeptical
-  state.advisors.brady.loyalty = Math.max(0, state.advisors.brady.loyalty - 0.02);
+  // Brady may be skeptical (only for adversary hotlines)
+  if (adversaries.includes(nation)) {
+    state.advisors.brady.loyalty = Math.max(0, state.advisors.brady.loyalty - 0.02);
+  }
 
   // Log the action
   const message: ChatMessage = {
@@ -340,8 +384,12 @@ function launchRetaliation(state: GameState, order: Order): { success: boolean; 
   console.log('Expected authCode:', state.nuclearAuth.launchCode);
 
   // Validate target
-  if (!target || !['Russia', 'China', 'DPRK', 'Iran'].includes(target)) {
-    return { success: false, message: 'Invalid target specified. Must be Russia, China, DPRK, or Iran.' };
+  const validTargets = ['Russia', 'China', 'DPRK', 'Iran'];
+  if (!target || !validTargets.includes(target)) {
+    return {
+      success: false,
+      message: `Invalid target "${target || '(none)'}". Valid targets: ${validTargets.join(', ')}`
+    };
   }
 
   // Require authentication code
@@ -399,7 +447,7 @@ function launchRetaliation(state: GameState, order: Order): { success: boolean; 
     timestamp: Date.now() + 1000,
     role: 'advisor',
     from: 'brady',
-    content: `Copy that, Mr. President. STRATCOM executing nuclear strike package against ${target}. Birds are in the air. God help us all.`,
+    content: `Copy that, ${getSalutation(state.genderPreference, true)}. STRATCOM executing nuclear strike package against ${target}. Birds are in the air. God help us all.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(bradyMessage);
@@ -568,7 +616,7 @@ function evacuateCity(state: GameState, order: Order): { success: boolean; messa
     timestamp: Date.now() + 1000,
     role: 'advisor',
     from: 'fema',
-    content: `Mr. President, activating Emergency Broadcast System for ${city}. Directing all civilians to shelter or evacuate immediately. This will save lives, sir.`,
+    content: `${getSalutation(state.genderPreference, true)}, activating Emergency Broadcast System for ${city}. Directing all civilians to shelter or evacuate immediately. This will save lives, ${getSalutation(state.genderPreference, false).toLowerCase()}.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(femaMessage);
@@ -604,7 +652,7 @@ function conventionalStrike(state: GameState, order: Order): { success: boolean;
     timestamp: Date.now() + 1000,
     role: 'advisor',
     from: 'secdef',
-    content: `Mr. President, strike package away. Conventional weapons only, but this is still an act of war. Expect escalation.`,
+    content: `${getSalutation(state.genderPreference, true)}, strike package away. Conventional weapons only, but this is still an act of war. Expect escalation.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(secdefMessage);
@@ -661,7 +709,7 @@ function deployThaad(state: GameState, order: Order): { success: boolean; messag
     timestamp: Date.now(),
     role: 'advisor',
     from: 'walker',
-    content: `Sir, THAAD battery deploying to ${location}. Terminal phase defense will be active in 180 seconds. This gives us another layer of protection.`,
+    content: `${getSalutation(state.genderPreference, false)}, THAAD battery deploying to ${location}. Terminal phase defense will be active in 180 seconds. This gives us another layer of protection.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
@@ -704,7 +752,7 @@ function authorizeContinuity(state: GameState, _order: Order): { success: boolea
     timestamp: Date.now() + 1000,
     role: 'advisor',
     from: 'secdef',
-    content: `Mr. President, COG protocols active. Line of succession secured. Raven Rock and Mount Weather are standing by.`,
+    content: `${getSalutation(state.genderPreference, true)}, COG protocols active. Line of succession secured. Raven Rock and Mount Weather are standing by.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(secdefMessage);
@@ -774,10 +822,64 @@ function consultCabinet(state: GameState, _order: Order): { success: boolean; me
     timestamp: Date.now() + 2000,
     role: 'advisor',
     from: 'secdef',
-    content: `Mr. President, the Cabinet stands with you. We'll get through this together. You have our full support for whatever decision you make.`,
+    content: `${getSalutation(state.genderPreference, true)}, the Cabinet stands with you. We'll get through this together. You have our full support for whatever decision you make.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(responseMessage);
 
   return { success: true, message: 'Cabinet consultation complete' };
+}
+
+/**
+ * VIEW_SETTINGS: Display current user settings
+ */
+function viewSettings(state: GameState, _order: Order): { success: boolean; message: string } {
+  const currentPreference = state.genderPreference || 'nonbinary';
+  const displayName = getGenderDisplayName(currentPreference);
+
+  // Log the settings display
+  const message: ChatMessage = {
+    id: `msg_${Date.now()}_settings`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `SETTINGS\n\nGender Preference: ${displayName}\n\nUse "/gender male", "/gender female", or "/gender nonbinary" to change.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(message);
+
+  return { success: true, message: 'Settings displayed' };
+}
+
+/**
+ * SET_GENDER: Change user gender preference for salutations
+ */
+function setGender(state: GameState, order: Order): { success: boolean; message: string } {
+  const { preference } = order.payload as { preference: GenderPreference };
+
+  if (!preference || !['male', 'female', 'nonbinary'].includes(preference)) {
+    return {
+      success: false,
+      message: 'Invalid gender preference. Use: male, female, or nonbinary'
+    };
+  }
+
+  // Update state
+  state.genderPreference = preference;
+
+  // Note: Redis persistence will be handled at the API level when state is saved
+  // (We don't have direct access to userId here, so the calling code must handle it)
+
+  const displayName = getGenderDisplayName(preference);
+
+  // Log the change
+  const message: ChatMessage = {
+    id: `msg_${Date.now()}_gender`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `Gender preference updated to: ${displayName}`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(message);
+
+  return { success: true, message: `Gender preference updated to ${preference}` };
 }
