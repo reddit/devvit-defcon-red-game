@@ -42,4 +42,14 @@ The harness is intentionally narrow and targets gameplay issues reported by play
 - `tests/harness/advisorAndHotline.harness.test.ts`
 - `tests/harness/stateImpact.harness.test.ts`
 - `tests/harness/orderTypeCoverage.harness.test.ts`
+- `tests/harness/replayDsl.ts`
+- `tests/harness/replaySimulation.harness.test.ts`
+
+## Replay Harness
+
+For deterministic end-to-end simulation checks, use the seeded replay helper:
+
+- `runSeededReplay(...)` in `tests/harness/replayDsl.ts`
+- supports commands, direct orders, ticks, and inline assertions
+- uses deterministic seeded randomness to make runs repeatable in CI
 
