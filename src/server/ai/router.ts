@@ -206,6 +206,8 @@ Available advisors:
 - brady: STRATCOM Commander (military response, nuclear forces)
 - baerington: Deputy National Security Advisor (diplomacy, foreign policy)
 - secdef: Secretary of Defense (continuity, government operations)
+- cjcs: Chairman of the Joint Chiefs (naval assets, force packages, military coordination)
+- dni: Director of National Intelligence (source validation, attribution confidence)
 - park: Cyber Intelligence Director (attribution, cyber analysis)
 - counsel: White House Counsel (legal authority, constitutional issues)
 - fema: FEMA Administrator (civilian safety, evacuation)

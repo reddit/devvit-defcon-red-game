@@ -112,6 +112,8 @@ export function applyOrder(state: GameState, order: Order): { success: boolean; 
         return openHotline(state, order);
       case 'LAUNCH_RETALIATION':
         return launchRetaliation(state, order);
+      case 'ABORT_LAUNCH':
+        return abortLaunch(state, order);
       case 'EVACUATE_CITY':
         return evacuateCity(state, order);
       case 'CONVENTIONAL_STRIKE':
@@ -120,8 +122,14 @@ export function applyOrder(state: GameState, order: Order): { success: boolean; 
         return deployThaad(state, order);
       case 'AUTHORIZE_CONTINUITY':
         return authorizeContinuity(state, order);
+      case 'RECALL_BOMBERS':
+        return recallBombers(state, order);
+      case 'CANCEL_ORDER':
+        return cancelOrder(state, order);
       case 'CONSULT_CABINET':
         return consultCabinet(state, order);
+      case 'REQUEST_INTEL':
+        return requestIntel(state, order);
       case 'VIEW_SETTINGS':
         return viewSettings(state, order);
       case 'SET_GENDER':
@@ -157,11 +165,11 @@ function setDefcon(state: GameState, order: Order): { success: boolean; message:
     // DEFCON 1 raises foreign hairTrigger
     state.foreignPosture.Russia.hairTrigger = Math.min(
       1.0,
-      state.foreignPosture.Russia.hairTrigger + 0.15
+      (state.foreignPosture.Russia.hairTrigger ?? 0.3) + 0.15
     );
     state.foreignPosture.China.hairTrigger = Math.min(
       1.0,
-      state.foreignPosture.China.hairTrigger + 0.12
+      (state.foreignPosture.China.hairTrigger ?? 0.25) + 0.12
     );
 
     // Brady likes this
@@ -309,8 +317,8 @@ function openHotline(state: GameState, order: Order): { success: boolean; messag
   const { nation } = order.payload as { nation: string };
 
   // All available countries for hotline
-  const adversaries = ['Russia', 'China'];
-  const allies = ['UK', 'France', 'NATO', 'Israel', 'Japan', 'SouthKorea'];
+  const adversaries = ['Russia', 'China', 'DPRK', 'Iran'];
+  const allies = ['UK', 'Canada', 'Australia', 'NewZealand', 'France', 'NATO', 'Israel', 'Japan', 'SouthKorea'];
   const validCountries = [...adversaries, ...allies];
 
   if (!nation || !validCountries.includes(nation)) {
@@ -330,12 +338,16 @@ function openHotline(state: GameState, order: Order): { success: boolean; messag
     return { success: false, message: `Hotline to ${nation} already open` };
   }
 
+  if (foreignState.hotlineStatus === 'closed') {
+    return { success: false, message: `Hotline to ${nation} is currently unavailable (comms are closed).` };
+  }
+
   // Open hotline
   foreignState.hotlineStatus = 'contacted';
 
   // Create hotline dialogue entry
   const hotlineDialogue: HotlineDialogue = {
-    country: nation as 'Russia' | 'China',
+    country: nation as HotlineDialogue['country'],
     openedAt: state.clock.tMinusSeconds,
     messages: [],
   };
@@ -569,6 +581,143 @@ function launchRetaliation(state: GameState, order: Order): { success: boolean; 
 }
 
 /**
+ * ABORT_LAUNCH: Attempt to abort nuclear launch (10% failure rate)
+ */
+function abortLaunch(state: GameState, order: Order): { success: boolean; message: string } {
+  const { target } = order.payload as { target: string | null };
+
+  // Find active US nuclear launches
+  const activeLaunches = state.missiles?.filter(m =>
+    m.type === 'nuclear_strike' &&
+    m.country === 'USA' &&
+    m.status === 'inFlight'
+  ) || [];
+
+  if (activeLaunches.length === 0) {
+    return { success: false, message: 'No active nuclear launches to abort.' };
+  }
+
+  // Filter by target country if specified
+  let launchesToAbort = activeLaunches;
+  if (target) {
+    const targetLocations: Record<string, { lat: number; lon: number }> = {
+      Russia: { lat: 55.8, lon: 37.6 },
+      China: { lat: 39.9, lon: 116.4 },
+      DPRK: { lat: 39.0, lon: 125.8 },
+      Iran: { lat: 35.7, lon: 51.4 },
+    };
+    const targetLoc = targetLocations[target];
+    if (targetLoc) {
+      launchesToAbort = activeLaunches.filter(m =>
+        Math.abs(m.target.lat - targetLoc.lat) < 1 &&
+        Math.abs(m.target.lon - targetLoc.lon) < 1
+      );
+    }
+
+    if (launchesToAbort.length === 0) {
+      return { success: false, message: `No active nuclear launches targeting ${target}.` };
+    }
+  }
+
+  // Process each launch with 10% failure rate
+  const results: { aborted: string[]; failed: string[] } = { aborted: [], failed: [] };
+
+  for (const missile of launchesToAbort) {
+    // 10% chance of abort failure
+    const abortFailed = Math.random() < 0.10;
+
+    if (abortFailed) {
+      results.failed.push(missile.description || missile.id);
+
+      // Log the failure
+      const failMessage: ChatMessage = {
+        id: `msg_${Date.now()}_abort_fail_${missile.id}`,
+        timestamp: Date.now(),
+        role: 'system',
+        content: `ABORT FAILURE: Self-destruct command not acknowledged by missile ${missile.id}. Launch continues.`,
+        tMinus: state.clock.tMinusSeconds,
+      };
+      state.messages.push(failMessage);
+
+      state.eventLog.push(`T-${state.clock.tMinusSeconds}s: ABORT FAILURE - Missile ${missile.id} did not respond`);
+    } else {
+      // Successfully aborted
+      missile.status = 'aborted';
+      results.aborted.push(missile.description || missile.id);
+
+      // Also update legacy usLaunches array
+      if (state.usLaunches) {
+        const legacyLaunch = state.usLaunches.find(l => l.id === missile.id);
+        if (legacyLaunch) {
+          // Remove from legacy array since it's aborted
+          state.usLaunches = state.usLaunches.filter(l => l.id !== missile.id);
+        }
+      }
+
+      // Log the success
+      const successMessage: ChatMessage = {
+        id: `msg_${Date.now()}_abort_success_${missile.id}`,
+        timestamp: Date.now(),
+        role: 'system',
+        content: `ABORT CONFIRMED: Self-destruct command acknowledged. Missile ${missile.id} terminated.`,
+        tMinus: state.clock.tMinusSeconds,
+      };
+      state.messages.push(successMessage);
+
+      state.eventLog.push(`T-${state.clock.tMinusSeconds}s: ABORT SUCCESS - Missile ${missile.id} self-destructed`);
+    }
+  }
+
+  // Brady's reaction
+  const bradyMessage: ChatMessage = {
+    id: `msg_${Date.now()}_brady_abort`,
+    timestamp: Date.now() + 500,
+    role: 'advisor',
+    from: 'brady',
+    content: results.failed.length > 0
+      ? `${getSalutation(state.genderPreference, true)}, we have a problem. ${results.failed.length} missile(s) did not respond to abort command. They're still in flight.`
+      : `${getSalutation(state.genderPreference, true)}, STRATCOM confirms abort successful. All missiles self-destructed. Standing down.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(bradyMessage);
+
+  // Advisor reactions
+  if (results.aborted.length > 0) {
+    // Baerington relieved by de-escalation
+    state.advisors.baerington.loyalty = Math.min(1.0, state.advisors.baerington.loyalty + 0.1);
+    state.advisors.baerington.stress = Math.max(0, state.advisors.baerington.stress - 0.1);
+
+    // Brady accepts the decision
+    state.advisors.brady.stress = Math.min(1.0, state.advisors.brady.stress + 0.05);
+  }
+
+  if (results.failed.length > 0) {
+    // Everyone stressed by failure
+    Object.values(state.advisors).forEach(advisor => {
+      advisor.stress = Math.min(1.0, advisor.stress + 0.15);
+    });
+  }
+
+  // Build response message
+  if (results.failed.length === 0) {
+    return {
+      success: true,
+      message: `ABORT SUCCESSFUL. ${results.aborted.length} nuclear launch(es) terminated.`
+    };
+  } else if (results.aborted.length === 0) {
+    return {
+      success: false,
+      message: `ABORT FAILED. ${results.failed.length} missile(s) did not respond to abort command.`
+    };
+  } else {
+    return {
+      success: true, // Partial success
+      message: `PARTIAL ABORT. ${results.aborted.length} terminated, ${results.failed.length} still in flight.`
+    };
+  }
+}
+
+/**
  * EVACUATE_CITY: Order evacuation of target city
  */
 function evacuateCity(state: GameState, order: Order): { success: boolean; message: string } {
@@ -628,57 +777,277 @@ function evacuateCity(state: GameState, order: Order): { success: boolean; messa
 
 /**
  * CONVENTIONAL_STRIKE: Launch conventional military strike
+ * Unlike nuclear strikes, conventional strikes:
+ * - Are proportional responses (Tomahawk missiles at military targets)
+ * - Do NOT trigger global nuclear war automatically
+ * - Escalate tensions but allow for de-escalation
+ * - Are tracked separately from nuclear launches
  */
 function conventionalStrike(state: GameState, order: Order): { success: boolean; message: string } {
-  const { target } = order.payload as { target: string };
+  const { target, strikeTempo, alliedPartners, navalAssets, launchedBy } = order.payload as {
+    target: string;
+    strikeTempo?: 'hipshot' | 'deliberate';
+    alliedPartners?: string[];
+    navalAssets?: string[];
+    launchedBy?: 'player' | 'agent' | 'scenario';
+  };
 
   if (!target || !['Russia', 'China', 'DPRK', 'Iran'].includes(target)) {
     return { success: false, message: 'Invalid target specified' };
   }
+
+  const tempo = strikeTempo === 'hipshot' ? 'hipshot' : 'deliberate';
+  const allies = Array.isArray(alliedPartners) ? alliedPartners.filter(Boolean) : [];
+  const naval = Array.isArray(navalAssets) ? navalAssets.filter(Boolean) : [];
+
+  // Command consequences must have a guaranteed impact timeline.
+  // This models time-to-effect (BDA and strategic consequences), not merely launch acknowledgement.
+  const baseImpactSecondsByTarget: Record<string, number> = {
+    DPRK: 150,
+    Iran: 210,
+    Russia: 300,
+    China: 300,
+  };
+  let impactSeconds = baseImpactSecondsByTarget[target] || 240;
+  if (tempo === 'hipshot') impactSeconds = Math.max(45, impactSeconds - 75);
+  if (naval.includes('AttackSubmarine')) impactSeconds = Math.max(40, impactSeconds - 30);
+  if (naval.includes('CarrierStrikeGroup')) impactSeconds = Math.max(40, impactSeconds - 20);
+
+  const availableWindowSeconds =
+    state.clock.phase === 'preImpact'
+      ? Math.max(5, state.clock.tMinusSeconds - 1)
+      : Math.max(5, state.terminalModeTimer ?? 120);
+  impactSeconds = Math.max(5, Math.min(impactSeconds, availableWindowSeconds));
+
+  // Track the conventional strike
+  if (!state.conventionalStrikes) state.conventionalStrikes = [];
+  state.conventionalStrikes.push({
+    id: `conv_strike_${Date.now()}`,
+    target,
+    launchedAt: Date.now(),
+    launchedAtTMinus: state.clock.tMinusSeconds,
+    timeToImpact: impactSeconds,
+    totalFlightTime: impactSeconds,
+    status: 'inFlight',
+    strikeTempo: tempo,
+    alliedPartners: allies,
+    navalAssets: naval,
+    launchedBy: launchedBy || 'player',
+  });
 
   // Log the action
   const message: ChatMessage = {
     id: `msg_${Date.now()}_conventional`,
     timestamp: Date.now(),
     role: 'system',
-    content: `CONVENTIONAL STRIKE AUTHORIZED. Target: ${target} suspected launch sites. Tomahawk missiles inbound.`,
+    content: `CONVENTIONAL STRIKE AUTHORIZED. Target: ${target}. Strike speed: ${tempo === 'hipshot' ? 'fast (higher risk)' : 'deliberate (slower, better target checks)'}. ${allies.length > 0 ? `Allied support: ${allies.join(', ')}.` : 'US-led execution.'} ${naval.length > 0 ? `Naval assets tasked: ${naval.join(', ')}.` : ''} Tomahawk package inbound. This is NOT a nuclear strike. Damage report ETA: ${impactSeconds}s.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
 
-  // SecDef confirms
-  const secdefMessage: ChatMessage = {
-    id: `msg_${Date.now()}_secdef_strike`,
+  // CJCS confirms package details and contingencies
+  const cjcsMessage: ChatMessage = {
+    id: `msg_${Date.now()}_cjcs_strike`,
     timestamp: Date.now() + 1000,
     role: 'advisor',
-    from: 'secdef',
-    content: `${getSalutation(state.genderPreference, true)}, strike package away. Conventional weapons only, but this is still an act of war. Expect escalation.`,
+    from: 'cjcs',
+    content: `${getSalutation(state.genderPreference, true)}, strike package is in the air. ${tempo === 'hipshot' ? 'This fast option reaches the target sooner but gives us less time to verify details.' : 'This slower option gives better target verification before impact.'} You will get a damage report in about ${impactSeconds} seconds. Recommend opening /hotline while the strike is underway.`,
     tMinus: state.clock.tMinusSeconds,
   };
-  state.messages.push(secdefMessage);
+  state.messages.push(cjcsMessage);
 
-  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Conventional strike authorized against ${target}`);
-
-  // Effects: Major escalation
-  if (target === 'Russia' || target === 'China') {
-    const targetState = state.foreignPosture[target as 'Russia' | 'China'];
-    targetState.hairTrigger = Math.min(1.0, targetState.hairTrigger + 0.25);
-    targetState.nuclearAlertLevel = 'HIGH';
-    targetState.hotlineStatus = 'closed';
+  if (allies.length > 0) {
+    const alliesMessage: ChatMessage = {
+      id: `msg_${Date.now()}_allies_strike`,
+      timestamp: Date.now() + 1600,
+      role: 'advisor',
+      from: 'baerington',
+      content: `${getSalutation(state.genderPreference, true)}, allies ${allies.join(', ')} are aligning messaging and support plans. This can lower panic and political backlash, but retaliation risk still exists.`,
+      tMinus: state.clock.tMinusSeconds,
+    };
+    state.messages.push(alliesMessage);
   }
 
-  // Other powers react nervously
-  state.foreignPosture.Russia.hairTrigger = Math.min(1.0, state.foreignPosture.Russia.hairTrigger + 0.15);
-  state.foreignPosture.China.hairTrigger = Math.min(1.0, state.foreignPosture.China.hairTrigger + 0.15);
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: CONVENTIONAL strike authorized against ${target} (${tempo}${allies.length > 0 ? `, allies: ${allies.join('/')}` : ''})`
+  );
+
+  // Effects: Moderate escalation (less than nuclear)
+  // Conventional strikes increase tension but don't trigger automatic nuclear response
+  const baseEscalation = tempo === 'hipshot' ? 0.2 : 0.12;
+  const alliedDampening = allies.length > 0 ? 0.03 : 0;
+  const netEscalation = Math.max(0.05, baseEscalation - alliedDampening);
+
+  if (target === 'Russia' || target === 'China') {
+    const targetState = state.foreignPosture[target as 'Russia' | 'China'];
+    targetState.hairTrigger = Math.min(1.0, (targetState.hairTrigger ?? 0.5) + netEscalation);
+    targetState.nuclearAlertLevel = 'ELEVATED'; // Not HIGH like nuclear threats
+    // Hotline remains open - they may want to de-escalate
+    // targetState.hotlineStatus = 'closed'; // Removed - conventional doesn't close hotline
+  } else if (target === 'DPRK') {
+    state.foreignPosture.DPRK.hairTrigger = Math.min(
+      1.0,
+      (state.foreignPosture.DPRK.hairTrigger ?? 0.7) + (tempo === 'hipshot' ? 0.24 : 0.16)
+    );
+  } else if (target === 'Iran' && state.foreignPosture.Iran) {
+    state.foreignPosture.Iran.hairTrigger = Math.min(1.0, (state.foreignPosture.Iran.hairTrigger || 0.5) + (tempo === 'hipshot' ? 0.24 : 0.16));
+  }
+
+  // Other powers react with concern but not panic (conventional doesn't threaten them directly)
+  const secondaryEscalation = tempo === 'hipshot' ? 0.06 : 0.04;
+  state.foreignPosture.Russia.hairTrigger = Math.min(
+    1.0,
+    (state.foreignPosture.Russia.hairTrigger ?? 0.3) + secondaryEscalation
+  );
+  state.foreignPosture.China.hairTrigger = Math.min(
+    1.0,
+    (state.foreignPosture.China.hairTrigger ?? 0.25) + secondaryEscalation
+  );
 
   // Brady approves decisive action
-  state.advisors.brady.loyalty = Math.min(1.0, state.advisors.brady.loyalty + 0.05);
+  state.advisors.brady.loyalty = Math.min(1.0, state.advisors.brady.loyalty + (tempo === 'hipshot' ? 0.06 : 0.04));
 
-  // Baerington is horrified
-  state.advisors.baerington.loyalty = Math.max(0, state.advisors.baerington.loyalty - 0.15);
-  state.advisors.baerington.stress = Math.min(1.0, state.advisors.baerington.stress + 0.2);
+  // Baerington is concerned but not horrified (proportional response)
+  state.advisors.baerington.loyalty = Math.max(0, state.advisors.baerington.loyalty - (tempo === 'hipshot' ? 0.08 : 0.04));
+  state.advisors.baerington.stress = Math.min(1.0, state.advisors.baerington.stress + (tempo === 'hipshot' ? 0.12 : 0.07));
 
-  return { success: true, message: `Conventional strike authorized against ${target}` };
+  return {
+    success: true,
+    message: `Conventional ${tempo} strike authorized against ${target}${allies.length > 0 ? ` with ${allies.join(', ')}` : ''}`,
+  };
+}
+
+function cancelConventionalStrikePackages(
+  state: GameState,
+  target?: string
+): { cancelled: number; targets: string[] } {
+  if (!state.conventionalStrikes || state.conventionalStrikes.length === 0) {
+    return { cancelled: 0, targets: [] };
+  }
+
+  let cancelled = 0;
+  const targetSet = new Set<string>();
+
+  for (const strike of state.conventionalStrikes) {
+    const status = strike.status ?? 'inFlight';
+    const matchesTarget = !target || strike.target === target;
+    if (status === 'inFlight' && matchesTarget) {
+      strike.status = 'aborted';
+      strike.timeToImpact = 0;
+      cancelled += 1;
+      targetSet.add(strike.target);
+    }
+  }
+
+  return { cancelled, targets: Array.from(targetSet) };
+}
+
+/**
+ * RECALL_BOMBERS: Recall in-flight conventional strike packages
+ */
+function recallBombers(state: GameState, order: Order): { success: boolean; message: string } {
+  const { target } = order.payload as { target?: string };
+  const { cancelled, targets } = cancelConventionalStrikePackages(state, target);
+
+  if (cancelled === 0) {
+    return { success: false, message: target ? `No in-flight conventional packages targeting ${target}.` : 'No in-flight conventional strike packages to recall.' };
+  }
+
+  for (const country of targets) {
+    const posture = state.foreignPosture[country as keyof typeof state.foreignPosture];
+    if (posture && typeof posture.hairTrigger === 'number') {
+      posture.hairTrigger = Math.max(0, posture.hairTrigger - 0.08);
+    }
+  }
+
+  state.domestic.panicLevel = Math.max(0, state.domestic.panicLevel - 0.03);
+  state.advisors.baerington.loyalty = Math.min(1, state.advisors.baerington.loyalty + 0.06);
+  state.advisors.brady.loyalty = Math.max(0, state.advisors.brady.loyalty - 0.03);
+
+  const targetSummary = targets.length > 0 ? targets.join(', ') : target || 'multiple targets';
+  const message: ChatMessage = {
+    id: `msg_${Date.now()}_recall_bombers`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `RECALL ORDER CONFIRMED. ${cancelled} conventional strike package(s) recalled before impact (${targetSummary}).`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(message);
+  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Recalled ${cancelled} in-flight conventional package(s)`);
+
+  return { success: true, message: `Recalled ${cancelled} in-flight conventional package(s)` };
+}
+
+/**
+ * CANCEL_ORDER: Cancel pending orders or in-flight conventional packages
+ */
+function cancelOrder(state: GameState, order: Order): { success: boolean; message: string } {
+  const { orderId, orderType, target } = order.payload as {
+    orderId?: string;
+    orderType?: Order['orderType'];
+    target?: string;
+  };
+
+  // For nuclear launch cancellation, delegate to ABORT_LAUNCH mechanics.
+  if (orderType === 'LAUNCH_RETALIATION') {
+    return abortLaunch(state, {
+      ...order,
+      orderType: 'ABORT_LAUNCH',
+      payload: { target: target || null },
+    });
+  }
+
+  let cancelledPending = 0;
+  if (state.pendingOrders.length > 0) {
+    if (!orderId && !orderType && !target) {
+      state.pendingOrders.pop();
+      cancelledPending = 1;
+    } else {
+      const before = state.pendingOrders.length;
+      state.pendingOrders = state.pendingOrders.filter((pending) => {
+        const matchesId = orderId ? pending.id === orderId : true;
+        const matchesType = orderType ? pending.order.orderType === orderType : true;
+        const pendingTarget =
+          typeof (pending.order.payload as { target?: unknown }).target === 'string'
+            ? ((pending.order.payload as { target?: string }).target as string)
+            : undefined;
+        const matchesTarget = target ? pendingTarget === target : true;
+        return !(matchesId && matchesType && matchesTarget);
+      });
+      cancelledPending = before - state.pendingOrders.length;
+    }
+  }
+
+  let cancelledStrikes = 0;
+  if (!orderType || orderType === 'CONVENTIONAL_STRIKE' || orderType === 'RECALL_BOMBERS') {
+    const strikeResult = cancelConventionalStrikePackages(state, target);
+    cancelledStrikes = strikeResult.cancelled;
+  }
+
+  if (cancelledPending === 0 && cancelledStrikes === 0) {
+    return { success: false, message: 'No matching cancellable orders found.' };
+  }
+
+  if (cancelledStrikes > 0) {
+    state.domestic.panicLevel = Math.max(0, state.domestic.panicLevel - 0.02);
+  }
+
+  const message: ChatMessage = {
+    id: `msg_${Date.now()}_cancel_order`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `ORDER CANCELLATION EXECUTED. Pending cancelled: ${cancelledPending}. In-flight conventional packages cancelled: ${cancelledStrikes}.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(message);
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: Cancel order executed (pending=${cancelledPending}, conventional=${cancelledStrikes})`
+  );
+
+  return {
+    success: true,
+    message: `Cancellation complete (${cancelledPending} pending, ${cancelledStrikes} in-flight conventional)`,
+  };
 }
 
 /**
@@ -741,21 +1110,33 @@ function authorizeContinuity(state: GameState, _order: Order): { success: boolea
     id: `msg_${Date.now()}_cog`,
     timestamp: Date.now(),
     role: 'system',
-    content: 'CONTINUITY OF GOVERNMENT ACTIVATED. Designated survivors relocating to secure facilities.',
+    content:
+      'CONTINUITY OF GOVERNMENT ACTIVATED. Successor chain relocating, federal continuity sites standing up, and emergency command nodes switching to wartime posture.',
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
 
-  // SecDef confirms
+  // SecDef confirms execution with concrete next steps
   const secdefMessage: ChatMessage = {
     id: `msg_${Date.now()}_secdef_cog`,
     timestamp: Date.now() + 1000,
     role: 'advisor',
     from: 'secdef',
-    content: `${getSalutation(state.genderPreference, true)}, COG protocols active. Line of succession secured. Raven Rock and Mount Weather are standing by.`,
+    content: `${getSalutation(state.genderPreference, true)}, COG protocols are live. Succession principals are dispersing now; Raven Rock and Mount Weather are online as redundant command nodes. Recommend immediate continuity pairings: /cabinet for decision synchronization and /alert or /evacuate to preserve civilian command continuity.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(secdefMessage);
+
+  // Counsel adds legal/authority continuity guidance
+  const counselMessage: ChatMessage = {
+    id: `msg_${Date.now()}_counsel_cog`,
+    timestamp: Date.now() + 1700,
+    role: 'advisor',
+    from: 'counsel',
+    content: `${getSalutation(state.genderPreference, true)}, legal continuity is intact. Emergency authorities remain valid as long as orders are clear and documented. If you authorize force, pair it with explicit command language and preserve chain-of-command traceability.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(counselMessage);
 
   state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Continuity of Government activated`);
 
@@ -779,15 +1160,13 @@ function authorizeContinuity(state: GameState, _order: Order): { success: boolea
  */
 function consultCabinet(state: GameState, _order: Order): { success: boolean; message: string } {
   // Check if recently consulted (can't spam this)
-  const timeSinceLastConsult = state.lastCabinetConsult
-    ? state.clock.tMinusSeconds - state.lastCabinetConsult
-    : Infinity;
-
-  if (timeSinceLastConsult < 120) {
+  const now = Date.now();
+  const elapsedSinceLastConsultMs = state.lastCabinetConsult ? now - state.lastCabinetConsult : Infinity;
+  if (elapsedSinceLastConsultMs < 120_000) {
     return { success: false, message: 'Cabinet was consulted recently. Give them time to deliberate.' };
   }
 
-  state.lastCabinetConsult = state.clock.tMinusSeconds;
+  state.lastCabinetConsult = now;
 
   // Log the action
   const message: ChatMessage = {
@@ -816,18 +1195,95 @@ function consultCabinet(state: GameState, _order: Order): { success: boolean; me
   // Counsel approves (constitutional process)
   state.advisors.counsel.loyalty = Math.min(1.0, state.advisors.counsel.loyalty + 0.05);
 
-  // Collective wisdom message
+  // Structured cabinet recommendations with executable commands
   const responseMessage: ChatMessage = {
     id: `msg_${Date.now()}_cabinet_response`,
     timestamp: Date.now() + 2000,
     role: 'advisor',
     from: 'secdef',
-    content: `${getSalutation(state.genderPreference, true)}, the Cabinet stands with you. We'll get through this together. You have our full support for whatever decision you make.`,
+    content: `${getSalutation(state.genderPreference, true)}, cabinet consensus gives you three executable options:
+Option 1 - Defend now: /intercept [count] and /thaad (if time allows).
+Option 2 - Protect civilians: /alert and /evacuate.
+Option 3 - Control escalation: /hotline <country>, /intel allies <countries>, then /strike <country> deliberate|hipshot if required.
+If defense fails: /cog and immediate cabinet reconvene.`,
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(responseMessage);
 
+  const diplomacyMessage: ChatMessage = {
+    id: `msg_${Date.now()}_cabinet_diplomacy`,
+    timestamp: Date.now() + 2800,
+    role: 'advisor',
+    from: 'baerington',
+    content: `${getSalutation(state.genderPreference, true)}, if you choose force, a slower deliberate strike is usually safer than a rushed 10-minute strike. We can coordinate allies first and keep hotline channels open while options stay ready.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(diplomacyMessage);
+
   return { success: true, message: 'Cabinet consultation complete' };
+}
+
+/**
+ * REQUEST_INTEL: Structured options for naval/allied/strike planning
+ */
+function requestIntel(state: GameState, order: Order): { success: boolean; message: string } {
+  const { topic, query, allies } = order.payload as {
+    topic?: string;
+    query?: string;
+    allies?: string[];
+  };
+  const normalizedTopic = (topic || query || 'general').toLowerCase();
+  const alliedList = Array.isArray(allies) && allies.length > 0 ? allies.join(', ') : 'UK, France, NATO';
+
+  // Pull additional specialists into the conference so follow-up questions can target them directly.
+  if (normalizedTopic.includes('naval') || normalizedTopic.includes('strike')) {
+    state.advisors.cjcs.inMeeting = true;
+  }
+  if (normalizedTopic.includes('ally') || normalizedTopic.includes('coalition') || normalizedTopic.includes('diplom')) {
+    state.advisors.baerington.inMeeting = true;
+  }
+  if (normalizedTopic.includes('intel') || normalizedTopic.includes('attribution')) {
+    state.advisors.dni.inMeeting = true;
+  }
+
+  const systemMessage: ChatMessage = {
+    id: `msg_${Date.now()}_intel_request`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `INTEL REQUEST ACCEPTED: ${normalizedTopic}. Compiling executable options.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(systemMessage);
+
+  let advisorFrom: ChatMessage['from'] = 'dni';
+  let advisorContent = '';
+
+  if (normalizedTopic.includes('naval')) {
+    advisorFrom = 'cjcs';
+    advisorContent = `${getSalutation(state.genderPreference, true)}, naval options are ready. Option 1: use Aegis ships to support /intercept. Option 2: run a controlled strike with carrier and destroyer support using /strike <country> deliberate carrier destroyer. Option 3: run a fast strike with /strike <country> hipshot, which is quicker but riskier.`;
+  } else if (normalizedTopic.includes('ally') || normalizedTopic.includes('coalition')) {
+    advisorFrom = 'baerington';
+    advisorContent = `${getSalutation(state.genderPreference, true)}, ally options for ${alliedList}. We can open channels now with /hotline <country> and request support using /intel allies <countries>. If you authorize /strike <country> deliberate UK France, we can frame it as a coordinated conventional action with lower escalation risk than acting alone.`;
+  } else if (normalizedTopic.includes('strike')) {
+    advisorFrom = 'cjcs';
+    advisorContent = `${getSalutation(state.genderPreference, true)}, strike planning has two executable choices. Deliberate package: /strike <country> deliberate with ally/naval support for better target confidence but slower timing. Hipshot package: /strike <country> hipshot for a faster response with more uncertainty and risk. Pair either with /hotline and DEFCON guidance.`;
+  } else {
+    advisorFrom = 'dni';
+    advisorContent = `${getSalutation(state.genderPreference, true)}, executable options right now are: defend (/intercept, /thaad), protect civilians (/alert, /evacuate), manage escalation (/hotline, /intel allies), and strike options (/strike deliberate|hipshot). I can keep refining attribution confidence while these actions proceed.`;
+  }
+
+  const advisorMessage: ChatMessage = {
+    id: `msg_${Date.now()}_intel_response`,
+    timestamp: Date.now() + 500,
+    role: 'advisor',
+    from: advisorFrom,
+    content: advisorContent,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(advisorMessage);
+  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Intel options requested (${normalizedTopic})`);
+
+  return { success: true, message: 'Intelligence options delivered' };
 }
 
 /**
@@ -846,6 +1302,7 @@ function viewSettings(state: GameState, _order: Order): { success: boolean; mess
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
+  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Settings viewed`);
 
   return { success: true, message: 'Settings displayed' };
 }
@@ -880,6 +1337,7 @@ function setGender(state: GameState, order: Order): { success: boolean; message:
     tMinus: state.clock.tMinusSeconds,
   };
   state.messages.push(message);
+  state.eventLog.push(`T-${state.clock.tMinusSeconds}s: Gender preference set to ${preference}`);
 
   return { success: true, message: `Gender preference updated to ${preference}` };
 }

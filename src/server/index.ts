@@ -13,19 +13,21 @@ import {
   ChatRequest,
   ChatResponse,
   ChatMessage,
+  HotlineCountry,
 } from '../shared/types/api';
 import { redis, reddit, createServer, context, getServerPort, settings } from '@devvit/web/server';
 import { createPost } from './core/post';
 import { createSession, loadState, saveState, sanitizeStateForClient, getUserGenderPreference, setUserGenderPreference } from './game/state';
 import { advanceTick, shouldAutoTick } from './game/tick';
 import { applyOrder } from './game/orders';
-import { checkEarlyEnding, resolveImpact, enhanceOutcomeWithStats } from './game/outcomes';
+import { checkEarlyEnding, resolveImpact, enhanceOutcomeWithStats, finalizeOutcomeWithUSLaunches } from './game/outcomes';
 import { generateAdvisorResponse, generateMultiAdvisorResponse, generateSequentialResponses, initGemini } from './ai/gemini';
 import { generateForeignLeaderResponse } from './ai/foreignLeader';
 import { parseCommand } from './game/commandParser';
 import { generateCinematicImages } from './ai/imageGeneration';
 import { getGeminiApiKey } from './ai/gemini';
 import { getSalutation } from './utils/salutation';
+import { trackCommand, buildSessionAnalytics, saveSessionAnalytics, getRecentSessions, getSessionAnalytics, getSessionsForDate, getPostStats } from './game/analytics';
 
 const app = express();
 
@@ -138,6 +140,9 @@ router.post<unknown, TickResponse | { error: string }, TickRequest>(
   '/api/game/tick',
   async (req, res): Promise<void> => {
     try {
+      // Ensure Gemini is initialized for potential AI generation during tick
+      await ensureGeminiInitialized();
+
       const { sessionId } = req.body;
 
       if (!sessionId) {
@@ -237,7 +242,7 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       }
 
       console.log('Loading state for session:', sessionId);
-      const state = await loadState(sessionId);
+      let state = await loadState(sessionId);
 
       if (!state) {
         console.error('Session not found:', sessionId);
@@ -263,57 +268,117 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
       }
       state.playerMessages.push(question);
 
-      // FAST PATH: Try command parser first (deterministic, no AI needed)
+      // FAST PATH: Try deterministic command parsing first (slash or plain-English directives)
       const parsedCommand = parseCommand(question);
-      if (parsedCommand.matched && parsedCommand.order) {
-        console.log('✅ COMMAND PARSER: Matched command:', parsedCommand.order.orderType);
+      if (parsedCommand.matched) {
+        if (parsedCommand.order) {
+          // Valid command with order - execute it
+          console.log('✅ COMMAND PARSER: Matched command:', parsedCommand.order.orderType);
 
-        // Execute the order immediately
-        const result = applyOrder(state, parsedCommand.order);
+          // Execute the order immediately
+          const result = applyOrder(state, parsedCommand.order);
 
-        // Add feedback message only on failure
-        // (Successful orders post their own detailed messages in the order handlers)
-        let feedbackMsg: ChatMessage | undefined;
-        if (!result.success) {
-          feedbackMsg = {
+          // Track the command for analytics
+          trackCommand(
+            sessionId,
+            question,
+            parsedCommand.order.orderType,
+            state.clock.tMinusSeconds,
+            result.success
+          );
+
+          // Add feedback message only on failure
+          // (Successful orders post their own detailed messages in the order handlers)
+          let feedbackMsg: ChatMessage | undefined;
+          if (!result.success) {
+            feedbackMsg = {
+              id: `msg_${Date.now()}_system_cmd`,
+              timestamp: Date.now(),
+              role: 'system',
+              content: `✗ ${result.message || 'Command failed.'}`,
+              tMinus: state.clock.tMinusSeconds,
+            };
+            state.messages.push(feedbackMsg);
+          }
+
+          // Check for early ending conditions
+          checkEarlyEnding(state);
+
+          await saveState(state);
+
+          // Return immediately - no AI call needed
+          res.json({
+            message: feedbackMsg || {
+              id: `msg_${Date.now()}_system_ack`,
+              timestamp: Date.now(),
+              role: 'system',
+              content: 'Command acknowledged.',
+              tMinus: state.clock.tMinusSeconds,
+            },
+            expectedResponseCount: 0,
+          });
+          return;
+        } else {
+          // Matched a slash command but missing required info (e.g., /nuke without auth code)
+          console.log('⚠️ COMMAND PARSER: Incomplete command:', parsedCommand.feedback);
+
+          // Track the incomplete/invalid command
+          trackCommand(
+            sessionId,
+            question,
+            null, // No valid order type
+            state.clock.tMinusSeconds,
+            false
+          );
+
+          const feedbackMsg: ChatMessage = {
             id: `msg_${Date.now()}_system_cmd`,
             timestamp: Date.now(),
             role: 'system',
-            content: `✗ ${result.message || 'Command failed.'}`,
+            content: `✗ ${parsedCommand.feedback || 'Invalid command.'}`,
             tMinus: state.clock.tMinusSeconds,
           };
           state.messages.push(feedbackMsg);
+
+          await saveState(state);
+
+          res.json({
+            message: feedbackMsg,
+            expectedResponseCount: 0,
+          });
+          return;
         }
-
-        // Check for early ending conditions
-        checkEarlyEnding(state);
-
-        await saveState(state);
-
-        // Return immediately - no AI call needed
-        res.json({
-          message: feedbackMsg || {
-            id: `msg_${Date.now()}_system_ack`,
-            timestamp: Date.now(),
-            role: 'system',
-            content: 'Command acknowledged.',
-            tMinus: state.clock.tMinusSeconds,
-          },
-          expectedResponseCount: 0,
-        });
-        return;
       }
 
       // V5: Generate SEQUENTIAL responses with STREAMING (responses appear as ready)
       console.log('Calling generateSequentialResponses (streaming)...');
 
+      // Generate conversation ID upfront and mark as active BEFORE generation starts
+      // This allows us to detect if a newer conversation supersedes this one
+      const conversationId = `conv_${Date.now()}`;
+      state.currentConversationId = conversationId;
+      await saveState(state);
+      console.log(`[CHAT] Started conversation ${conversationId}`);
+
       // Track messages added during streaming
       const streamedMessageIds: string[] = [];
-      let streamConversationId = '';
 
       // Callback: Add messages to state immediately as they're ready and persist to Redis
-      const onResponseReady = async (response: AdvisorResponse, conversationId: string) => {
-        streamConversationId = conversationId;
+      // CRITICAL: Reloads state to check if this conversation is still the active one
+      const onResponseReady = async (response: AdvisorResponse, convId: string) => {
+        // Reload state from Redis to check if a newer conversation has started
+        const currentState = await loadState(sessionId);
+        if (!currentState) {
+          console.log(`[STREAMING] Session ${sessionId} no longer exists, skipping response`);
+          return;
+        }
+
+        // Check if this conversation is still the active one
+        if (currentState.currentConversationId !== convId) {
+          console.log(`[STREAMING] Conversation ${convId} is stale (active: ${currentState.currentConversationId}), skipping response from ${response.advisorId}`);
+          return;
+        }
+
         const messageTimestamp = Date.now();
         const messageId = `msg_${messageTimestamp}_${response.advisorId}`;
 
@@ -323,31 +388,35 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
           role: 'advisor',
           from: response.advisorId,
           content: response.message!,
-          tMinus: state.clock.tMinusSeconds,
-          conversationId,
+          tMinus: currentState.clock.tMinusSeconds,
+          conversationId: convId,
           replyTo: streamedMessageIds.length === 0 ? [playerMessage.id] : [playerMessage.id, streamedMessageIds[streamedMessageIds.length - 1]],
         };
 
-        state.messages.push(advisorMessage);
+        currentState.messages.push(advisorMessage);
         streamedMessageIds.push(messageId);
 
-        // CRITICAL: Save to Redis immediately so polling clients see it
-        await saveState(state);
+        // Save the reloaded state with new message
+        await saveState(currentState);
 
         console.log(`[STREAMING] ${response.advisorId} response saved to Redis (visible to polling clients now)`);
       };
 
-      const { responses, detectedIntents, conversationId } = await generateSequentialResponses(
+      const { responses, detectedIntents } = await generateSequentialResponses(
         state,
         question,
-        onResponseReady
+        onResponseReady,
+        conversationId // Pass the pre-generated conversation ID
       );
 
       console.log('Sequential responses completed:', responses.length, 'intents:', detectedIntents.length);
       console.log('Conversation ID:', conversationId);
 
-      // Update state with conversation thread info
-      state.currentConversationId = conversationId;
+      // Reload state to get latest (may have been modified by onResponseReady callbacks)
+      const latestState = await loadState(sessionId);
+      if (latestState) {
+        state = latestState;
+      }
       state.turnCount = responses.length;
 
       // Add diagnostic message if no intents detected
@@ -368,7 +437,11 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
           lowerMsg.includes('defcon') ||
           lowerMsg.includes('evacuate') ||
           lowerMsg.includes('alert') ||
-          lowerMsg.includes('deploy');
+          lowerMsg.includes('deploy') ||
+          lowerMsg.includes('allies') ||
+          lowerMsg.includes('coalition') ||
+          lowerMsg.includes('naval') ||
+          lowerMsg.includes('intel');
 
         if (looksLikeCommand && responses.length === 0) {
           // No advisors responded and looks like a command - add diagnostic
@@ -376,7 +449,7 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
             id: `msg_${Date.now()}_diagnostic`,
             timestamp: Date.now(),
             role: 'system',
-            content: `⚠️ Command not recognized. Try explicit phrasing: "Authorize intercept", "Open hotline to Russia", "Set DEFCON to 1"`,
+            content: `⚠️ Command not recognized. Try: /intercept, /hotline Russia, /defcon 1, or plain-English like "Authorize intercept now."`,
             tMinus: state.clock.tMinusSeconds,
           };
           state.messages.push(diagnosticMsg);
@@ -398,7 +471,8 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
         else if (lowerQuestion.includes('iran')) target = 'Iran';
 
         // Extract auth code - look for 8-character alphanumeric codes
-        const codeMatch = question.match(/\b[A-Z0-9]{8}\b/i);
+        // Characters used: ABCDEFGHJKLMNPQRSTUVWXYZ23456789 (no I, O, 0, 1 to avoid confusion)
+        const codeMatch = question.match(/\b[A-HJ-NP-Z2-9]{8}\b/i);
         const authCode = codeMatch ? codeMatch[0].toUpperCase() : null;
 
         console.log('FALLBACK: Detected nuclear launch attempt');
@@ -471,13 +545,16 @@ router.post<unknown, ChatResponse | { error: string }, ChatRequest>(
   }
 );
 
+// Track pending hotline responses to prevent duplicate AI calls
+const pendingHotlineResponses = new Set<string>();
+
 /**
  * POST /api/game/hotline/message - Send message to foreign leader on hotline
  */
 router.post<
   unknown,
   { success: boolean; message?: string } | { error: string },
-  { sessionId: string; country: 'Russia' | 'China' | 'DPRK'; message: string }
+  { sessionId: string; country: HotlineCountry; message: string }
 >('/api/game/hotline/message', async (req, res): Promise<void> => {
   try {
     console.log('[HOTLINE] Message request:', req.body);
@@ -486,6 +563,13 @@ router.post<
 
     if (!sessionId || !country || !message) {
       res.status(400).json({ error: 'Session ID, country, and message required' });
+      return;
+    }
+
+    // Check for pending response
+    const pendingKey = `${sessionId}:${country}`;
+    if (pendingHotlineResponses.has(pendingKey)) {
+      res.status(429).json({ error: 'Please wait for the previous response before sending another message' });
       return;
     }
 
@@ -501,6 +585,15 @@ router.post<
 
     if (!hotline) {
       res.status(400).json({ error: `No active hotline with ${country}` });
+      return;
+    }
+
+    const hotlinePosture = state.foreignPosture[country as keyof typeof state.foreignPosture];
+    if (hotlinePosture?.hotlineStatus === 'closed') {
+      // If comms closed mid-session, retire any stale active hotline entries.
+      state.activeHotlines = state.activeHotlines.filter((h) => h.country !== country);
+      await saveState(state);
+      res.status(409).json({ error: `Hotline to ${country} is unavailable. Communications are closed.` });
       return;
     }
 
@@ -526,50 +619,149 @@ router.post<
     };
     state.messages.push(playerMainMsg);
 
-    // Generate foreign leader response
-    console.log('[HOTLINE] Generating response from', country);
-    const apiKey = await settings.get('geminiApiKey');
-    const foreignResponse = await generateForeignLeaderResponse(
-      apiKey as string | undefined,
-      fetch,
-      state,
-      country,
-      hotline.messages,
-      message
-    );
-
-    // Add foreign response to hotline
-    const foreignHotlineMsg = {
-      id: `hotline_${Date.now()}_foreign`,
-      role: 'foreign' as const,
-      content: foreignResponse,
-      tMinus: state.clock.tMinusSeconds,
-      timestamp: Date.now() + 1000, // Slight delay for realism
-    };
-    hotline.messages.push(foreignHotlineMsg);
-
-    // Add foreign response to main chat with hotline markers
-    const foreignMainMsg: ChatMessage = {
-      id: `msg_${Date.now() + 1000}_hotline_foreign`,
-      timestamp: Date.now() + 1000,
-      role: 'advisor',
-      from: 'foreign',
-      content: `[From ${country}] ${foreignResponse}`,
-      tMinus: state.clock.tMinusSeconds,
-      isHotlineMessage: true,
-      hotlineCountry: country,
-    };
-    state.messages.push(foreignMainMsg);
-
     await saveState(state);
 
-    console.log('[HOTLINE] Message exchange complete');
+    // Mark this hotline as having a pending response
+    pendingHotlineResponses.add(pendingKey);
+
+    console.log('[HOTLINE] Player message saved, returning immediately');
     res.json({ success: true, message: 'Message sent to ' + country });
+
+    // Generate foreign leader response asynchronously with delay
+    setTimeout(async () => {
+      try {
+        console.log('[HOTLINE] Generating delayed response from', country);
+        const freshState = await loadState(sessionId);
+        if (!freshState) {
+          pendingHotlineResponses.delete(pendingKey);
+          return;
+        }
+
+        const freshHotline = freshState.activeHotlines.find((h) => h.country === country);
+        if (!freshHotline) {
+          pendingHotlineResponses.delete(pendingKey);
+          return;
+        }
+
+        const freshPosture = freshState.foreignPosture[country as keyof typeof freshState.foreignPosture];
+        if (freshPosture?.hotlineStatus === 'closed') {
+          freshState.activeHotlines = freshState.activeHotlines.filter((h) => h.country !== country);
+          await saveState(freshState);
+          pendingHotlineResponses.delete(pendingKey);
+          return;
+        }
+
+        const apiKey = await settings.get('geminiApiKey');
+        const foreignResponse = await generateForeignLeaderResponse(
+          apiKey as string | undefined,
+          fetch,
+          freshState,
+          country,
+          freshHotline.messages,
+          message
+        );
+
+        // Add foreign response to hotline
+        const foreignHotlineMsg = {
+          id: `hotline_${Date.now()}_foreign`,
+          role: 'foreign' as const,
+          content: foreignResponse,
+          tMinus: freshState.clock.tMinusSeconds,
+          timestamp: Date.now(),
+        };
+        freshHotline.messages.push(foreignHotlineMsg);
+
+        // Add foreign response to main chat with hotline markers
+        const foreignMainMsg: ChatMessage = {
+          id: `msg_${Date.now()}_hotline_foreign`,
+          timestamp: Date.now(),
+          role: 'advisor',
+          from: 'foreign',
+          content: `[From ${country}] ${foreignResponse}`,
+          tMinus: freshState.clock.tMinusSeconds,
+          isHotlineMessage: true,
+          hotlineCountry: country,
+        };
+        freshState.messages.push(foreignMainMsg);
+
+        await saveState(freshState);
+        console.log('[HOTLINE] Delayed response saved');
+
+        // Remove from pending set
+        pendingHotlineResponses.delete(pendingKey);
+      } catch (error) {
+        console.error('[HOTLINE] Error generating delayed response:', error);
+        // Remove from pending set even on error
+        pendingHotlineResponses.delete(pendingKey);
+      }
+    }, 3000); // 3 second delay for typing realism
   } catch (error) {
     console.error('[HOTLINE] Error:', error);
     res.status(500).json({ error: 'Failed to send hotline message' });
   }
 });
+
+/**
+ * POST /api/game/skip-to-cinematic - Skip from terminal mode directly to cinematic sequence
+ */
+router.post<unknown, { success: boolean } | { error: string }, { sessionId: string }>(
+  '/api/game/skip-to-cinematic',
+  async (req, res): Promise<void> => {
+    try {
+      // Ensure Gemini is initialized for AI summary generation
+      await ensureGeminiInitialized();
+
+      const { sessionId } = req.body;
+
+      if (!sessionId) {
+        res.status(400).json({ error: 'Session ID required' });
+        return;
+      }
+
+      const state = await loadState(sessionId);
+
+      if (!state) {
+        res.status(404).json({ error: 'Session not found' });
+        return;
+      }
+
+      // Only allow skipping from terminal mode or preImpact
+      if (state.clock.phase !== 'terminalMode' && state.clock.phase !== 'preImpact') {
+        res.json({ success: true }); // Already past terminal mode
+        return;
+      }
+
+      // Resolve the game outcome if not already set
+      if (!state.outcome) {
+        // Create a basic outcome - the player chose to end early
+        const { resolveImpact } = await import('./game/outcomes');
+        await resolveImpact(state);
+      }
+
+      // Transition to cinematic sequence
+      state.clock.phase = 'cinematicSequence';
+      state.clock.tMinusSeconds = 0;
+      state.terminalModeTimer = 0;
+      state.eventLog.push(`Player ended simulation early. Beginning endgame sequence.`);
+
+      // CRITICAL: Finalize outcome to account for US nuclear launches
+      finalizeOutcomeWithUSLaunches(state);
+
+      // Add player stats and generate cinematic timeline
+      console.log('[SKIP-TO-CINEMATIC] enhancing outcome with stats', JSON.stringify(state.outcome, null, 2)  );
+      await enhanceOutcomeWithStats(state);
+
+      await saveState(state);
+
+      console.log('[SKIP-TO-CINEMATIC] Transitioned to cinematic sequence');
+
+      res.json({ success: true });
+    } catch (error) {
+      console.error('Error skipping to cinematic:', error);
+      res.status(500).json({ error: 'Failed to skip to cinematic' });
+    }
+  }
+);
 
 /**
  * POST /api/game/complete-cinematic - Transition from cinematic sequence to ended phase
@@ -597,6 +789,17 @@ router.post<unknown, { success: boolean } | { error: string }, { sessionId: stri
         state.clock.phase = 'ended';
         state.eventLog.push(`Cinematic sequence completed. Game ended.`);
         await saveState(state);
+
+        // Save session analytics
+        try {
+          const { postId } = context;
+          const analytics = buildSessionAnalytics(sessionId, state, state.sessionStartedAt);
+          await saveSessionAnalytics(redis, analytics, postId);
+          console.log(`[ANALYTICS] Session ${sessionId} analytics saved for post ${postId}`);
+        } catch (analyticsError) {
+          console.error('[ANALYTICS] Failed to save session analytics:', analyticsError);
+          // Don't fail the request if analytics fails
+        }
       }
 
       res.json({ success: true });
@@ -809,6 +1012,9 @@ router.post<unknown, { success: boolean; message: string } | { error: string }, 
   '/api/dev/trigger-endgame',
   async (req, res): Promise<void> => {
     try {
+      // Ensure Gemini is initialized for AI generation
+      await ensureGeminiInitialized();
+
       const { sessionId } = req.body;
       const state = await loadState(sessionId);
 
@@ -1410,16 +1616,17 @@ router.post<unknown, { success: boolean; message: string; newTMinus: number; ski
               missile.interceptResult = 'success';
               missile.status = 'impacted';
             } else {
-              // Calculate success/failure (40% per GBI)
-              const singleMissileSuccessChance = 0.40;
-              const success = Math.random() < singleMissileSuccessChance;
-
               // Count which interceptor this is
               const interceptorNum = state.missiles.filter(
                 m => m.targetMissileId === missile.targetMissileId &&
                      m.type === 'intercept' &&
                      (m.status === 'impacted' || m.status === 'failed' || m.id === missile.id)
               ).length;
+
+              // Calculate success/failure with realistic rates
+              // First GBI has very low success rate, follow-on GBIs slightly better
+              const singleMissileSuccessChance = interceptorNum === 1 ? 0.04 : 0.35; // 4% first, 35% subsequent
+              const success = Math.random() < singleMissileSuccessChance;
 
               if (success && targetMissile && targetMissile.status === 'inFlight') {
                 // Intercept successful
@@ -1573,6 +1780,121 @@ router.post<unknown, { success: boolean; message: string; newTMinus: number; ski
 );
 
 // ============================================================================
+// PUBLIC ANALYTICS API ROUTES
+// ============================================================================
+
+/**
+ * GET /api/stats - Get stats for splash screen display (per post)
+ */
+router.get<unknown, { totalSessions: number; nuclearWars: number; chicagoSaved: number; chicagoDestroyed: number } | { error: string }>(
+  '/api/stats',
+  async (_req, res): Promise<void> => {
+    try {
+      const { postId } = context;
+      if (!postId) {
+        res.json({ totalSessions: 0, nuclearWars: 0, chicagoSaved: 0, chicagoDestroyed: 0 });
+        return;
+      }
+      const stats = await getPostStats(redis, postId);
+      res.json(stats);
+    } catch (error) {
+      console.error('Error fetching post stats:', error);
+      res.status(500).json({ error: 'Failed to fetch stats' });
+    }
+  }
+);
+
+// ============================================================================
+// ADMIN ANALYTICS API ROUTES
+// ============================================================================
+
+/**
+ * GET /api/admin/analytics/recent - Get recent session analytics (last 7 days)
+ */
+router.get<unknown, { daily: Array<{ date: string; sessionCount: number; sessionIds: string[] }>; totalSessions: number } | { error: string }>(
+  '/api/admin/analytics/recent',
+  async (_req, res): Promise<void> => {
+    try {
+      const result = await getRecentSessions(redis, 7);
+      res.json(result);
+    } catch (error) {
+      console.error('Error fetching recent analytics:', error);
+      res.status(500).json({ error: 'Failed to fetch analytics' });
+    }
+  }
+);
+
+/**
+ * GET /api/admin/analytics/session/:sessionId - Get specific session analytics
+ */
+router.get<{ sessionId: string }, any>(
+  '/api/admin/analytics/session/:sessionId',
+  async (req, res): Promise<void> => {
+    try {
+      const { sessionId } = req.params;
+      const analytics = await getSessionAnalytics(redis, sessionId);
+
+      if (!analytics) {
+        res.status(404).json({ error: 'Session analytics not found' });
+        return;
+      }
+
+      res.json(analytics);
+    } catch (error) {
+      console.error('Error fetching session analytics:', error);
+      res.status(500).json({ error: 'Failed to fetch session analytics' });
+    }
+  }
+);
+
+/**
+ * GET /api/admin/analytics/date/:date - Get all sessions for a specific date
+ */
+router.get<{ date: string }, any>(
+  '/api/admin/analytics/date/:date',
+  async (req, res): Promise<void> => {
+    try {
+      const { date } = req.params;
+      const sessions = await getSessionsForDate(redis, date);
+      res.json({ date, sessions, count: sessions.length });
+    } catch (error) {
+      console.error('Error fetching sessions for date:', error);
+      res.status(500).json({ error: 'Failed to fetch sessions' });
+    }
+  }
+);
+
+/**
+ * GET /api/admin/analytics/session/:sessionId/chat - Get full chat history for a session
+ */
+router.get<{ sessionId: string }, any>(
+  '/api/admin/analytics/session/:sessionId/chat',
+  async (req, res): Promise<void> => {
+    try {
+      const { sessionId } = req.params;
+
+      // Load the full game state to get chat messages
+      const state = await loadState(sessionId);
+
+      if (!state) {
+        res.status(404).json({ error: 'Session not found' });
+        return;
+      }
+
+      res.json({
+        sessionId,
+        scenarioName: state.scenario.name,
+        messages: state.messages,
+        outcome: state.outcome,
+      });
+    } catch (error) {
+      console.error('Error fetching session chat:', error);
+      res.status(500).json({ error: 'Failed to fetch session chat' });
+    }
+  }
+);
+
+// ============================================================================
 // LEGACY COUNTER API ROUTES (keeping for now)
 // ============================================================================
 
@@ -1682,7 +2004,6 @@ router.post('/internal/menu/post-create-5min', async (_req, res): Promise<void> 
     const post = await createPost({
       configuredTime: 5,
       scenarioId: getRandomScenarioId() as any,
-      title: 'DEFCON RED - Rapid Crisis (5 minutes)',
     });
 
     res.json({
@@ -1703,7 +2024,6 @@ router.post('/internal/menu/post-create-10min', async (_req, res): Promise<void>
     const post = await createPost({
       configuredTime: 10,
       scenarioId: getRandomScenarioId() as any,
-      title: 'DEFCON RED - Standard Crisis (10 minutes)',
     });
 
     res.json({
@@ -1724,7 +2044,6 @@ router.post('/internal/menu/post-create-15min', async (_req, res): Promise<void>
     const post = await createPost({
       configuredTime: 15,
       scenarioId: getRandomScenarioId() as any,
-      title: 'DEFCON RED - Extended Crisis (15 minutes)',
     });
 
     res.json({
@@ -1745,7 +2064,6 @@ router.post('/internal/menu/post-create-20min', async (_req, res): Promise<void>
     const post = await createPost({
       configuredTime: 20,
       scenarioId: getRandomScenarioId() as any,
-      title: 'DEFCON RED - Full Analysis (20 minutes)',
     });
 
     res.json({
@@ -1813,7 +2131,6 @@ router.post('/internal/menu/post-create-custom-submit', async (req, res): Promis
     const post = await createPost({
       configuredTime: configuredTime || 15,
       scenarioId: scenarioId || getRandomScenarioId(),
-      title: `DEFCON RED - ${configuredTime || 15} minute crisis`,
     });
 
     res.json({
@@ -1948,7 +2265,6 @@ router.post('/internal/scheduler/daily-crisis', async (_req, res): Promise<void>
     const post = await createPost({
       configuredTime,
       scenarioId: scenarioId as any,
-      title: `DEFCON RED - ${configuredTime} minute crisis`,
     });
 
     // Store metadata about this run

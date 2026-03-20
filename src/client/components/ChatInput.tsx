@@ -29,8 +29,13 @@ const SLASH_COMMANDS: AutocompleteSuggestion[] = [
   { value: '/defcon', label: '/defcon', description: 'Set DEFCON level (1-5)', category: 'military' },
   { value: '/thaad', label: '/thaad', description: 'Deploy THAAD missile defense', category: 'military' },
   { value: '/nuke', label: '/nuke', description: 'Nuclear strike (+ code + country)', category: 'nuclear' },
+  { value: '/abort', label: '/abort', description: 'Abort in-flight nuclear launch', category: 'nuclear' },
+  { value: '/recall', label: '/recall', description: 'Recall in-flight conventional strike packages', category: 'military' },
+  { value: '/cancel', label: '/cancel', description: 'Cancel pending/in-flight order', category: 'military' },
   { value: '/strike', label: '/strike', description: 'Conventional strike (+ target)', category: 'military' },
   { value: '/hotline', label: '/hotline', description: 'Open hotline (+ country)', category: 'diplomatic' },
+  { value: '/naval', label: '/naval', description: 'Request naval asset options', category: 'military' },
+  { value: '/intel', label: '/intel', description: 'Request structured decision options', category: 'diplomatic' },
   { value: '/alert', label: '/alert', description: 'Issue public warning', category: 'domestic' },
   { value: '/evacuate', label: '/evacuate', description: 'Order city evacuation', category: 'domestic' },
   { value: '/cog', label: '/cog', description: 'Activate Continuity of Government', category: 'domestic' },
@@ -245,7 +250,7 @@ export function ChatInput({ onSendMessage, advisors, disabled, value, onValueCha
         {/* Autocomplete hint */}
         {!autocomplete.active && (
           <div className="mt-2 text-xs text-slate-500 font-mono">
-            💡 Type <span className="text-cyan-400">@</span> for advisors or <span className="text-cyan-400">/</span> for commands
+            💡 Type <span className="text-cyan-400">@</span> for advisors, <span className="text-cyan-400">/</span> for commands, or use plain-English orders
           </div>
         )}
       </div>

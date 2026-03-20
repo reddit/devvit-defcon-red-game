@@ -25,7 +25,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
   const initialMessage = `${getSalutation(undefined, false)}, NORAD reports ballistic object inbound to Chicago. ${scenario.radarSignature}`;
 
   // Apply scenario's foreign posture modifiers to base values
-  const baseHairTrigger = { Russia: 0.3, China: 0.25, DPRK: 0.7 };
+  const baseHairTrigger = { Russia: 0.3, China: 0.25, DPRK: 0.7, Iran: 0.6 };
   const foreignPosture = {
     // Adversaries
     Russia: {
@@ -41,11 +41,32 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       isAlly: false,
     },
     DPRK: {
-      commsStatus: scenario.commsPatterns.DPRK.includes('dark') ? 'dark' : 'available',
+      nuclearAlertLevel: 'elevated',
       hairTrigger: baseHairTrigger.DPRK + (scenario.foreignPostureModifiers.DPRK.hairTriggerMod || 0),
+      hotlineStatus: scenario.commsPatterns.DPRK.includes('dark') ? 'closed' as const : 'available' as const,
+      commsStatus: scenario.commsPatterns.DPRK.includes('dark') ? 'dark' : 'available',
+      isAlly: false,
+    },
+    Iran: {
+      nuclearAlertLevel: 'normal',
+      hairTrigger: baseHairTrigger.Iran,
+      hotlineStatus: 'available' as const,
+      isAlly: false,
     },
     // Allies - for verification and coordination
     UK: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    Canada: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    Australia: {
+      hotlineStatus: 'available' as const,
+      isAlly: true,
+    },
+    NewZealand: {
       hotlineStatus: 'available' as const,
       isAlly: true,
     },
@@ -78,6 +99,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
   // Create initial state
   const state: GameState = {
     sessionId,
+    sessionStartedAt: Date.now(),
     clock: {
       tMinusSeconds: initialTimeSeconds,
       tickSeconds: 1,
@@ -223,36 +245,21 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       },
     },
     messages: [
+      // Intelligence briefing with preamble
       {
-        id: `msg_${Date.now()}_initial`,
+        id: `msg_${Date.now()}_preamble`,
         timestamp: Date.now(),
         role: 'system',
-        content: `DEFCON RED initiated. ${initialMessage}`,
+        content: scenario.preamble || 'DEFCON RED initiated.',
         tMinus: initialTimeSeconds,
       },
-      // Initial briefings from each advisor
+      // Single advisor intro from Watch Officer (includes threat details)
       {
         id: `msg_${Date.now()}_walker_brief`,
-        timestamp: Date.now() + 100,
+        timestamp: Date.now() + 1000,
         role: 'advisor',
         from: 'walker',
-        content: `${getSalutation(undefined, false)}, this is Captain Walker, Situation Room Watch Officer. ${scenario.radarSignature}. We're tracking the object with all available sensors. Chicago is the projected impact point. Current ETA: ${Math.floor(initialTimeSeconds / 60)} minutes.`,
-        tMinus: initialTimeSeconds,
-      },
-      {
-        id: `msg_${Date.now()}_baerington_brief`,
-        timestamp: Date.now() + 200,
-        role: 'advisor',
-        from: 'baerington',
-        content: `${getSalutation(undefined, true)}, Jake Baerington here. Attribution is still developing. We need to avoid premature action that could trigger miscalculation. Diplomatic channels are standing by.`,
-        tMinus: initialTimeSeconds,
-      },
-      {
-        id: `msg_${Date.now()}_brady_brief`,
-        timestamp: Date.now() + 300,
-        role: 'advisor',
-        from: 'brady',
-        content: `${getSalutation(undefined, false)}, General Brady, STRATCOM. Nuclear forces are at DEFCON 2. We have response options prepared. Standing by for your orders, ${getSalutation(undefined, true)}.`,
+        content: `${getSalutation(undefined, false)}, Lt. Cmdr. Torres, Situation Room Watch Officer. ${scenario.radarSignature}. We're tracking the object with all available sensors. Chicago is the projected impact point. ETA: ${Math.floor(initialTimeSeconds / 60)} minutes.`,
         tMinus: initialTimeSeconds,
       },
     ],
@@ -270,6 +277,8 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
       baerington: Infinity,
       brady: Infinity,
       secdef: Infinity,
+      cjcs: Infinity,
+      dni: Infinity,
       park: Infinity,
       counsel: Infinity,
       fema: Infinity,
@@ -328,6 +337,7 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
 
     // Player message tracking for end stats
     playerMessages: [],
+    deliveredScenarioEvents: [],
   };
 
   return state;

@@ -1,7 +1,7 @@
 import { GameState, ChatMessage } from '../../shared/types/api';
-import { resolveImpact, enhanceOutcomeWithStats } from './outcomes';
+import { resolveImpact, enhanceOutcomeWithStats, finalizeOutcomeWithUSLaunches } from './outcomes';
 import { calculateInterceptZones } from './interceptGeometry';
-import { launchInterceptors } from './orders';
+import { applyOrder } from './orders';
 import { generateCinematicImages } from '../ai/imageGeneration';
 import { getGeminiApiKey } from '../ai/gemini';
 import { saveState } from './state';
@@ -90,6 +90,7 @@ export async function advanceTick(state: GameState): Promise<GameState> {
   if (state.clock.phase === 'terminalMode') {
     if (state.terminalModeTimer !== undefined) {
       state.terminalModeTimer = Math.max(0, state.terminalModeTimer - state.clock.tickSeconds);
+      processConventionalStrikes(state);
 
       // Transition to cinematic sequence when terminal mode expires
       if (state.terminalModeTimer <= 0) {
@@ -104,6 +105,10 @@ export async function advanceTick(state: GameState): Promise<GameState> {
           tMinus: 0,
         };
         state.messages.push(msg);
+
+        // CRITICAL: Finalize outcome to account for US nuclear launches
+        // This ensures player's retaliatory strikes are reflected in the outcome
+        finalizeOutcomeWithUSLaunches(state);
 
         // Add player stats to outcome
         await enhanceOutcomeWithStats(state);
@@ -186,6 +191,7 @@ export async function advanceTick(state: GameState): Promise<GameState> {
 
   // V3 - Update unified missile array
   processUnifiedMissiles(state);
+  processConventionalStrikes(state);
 
   // Natural drift in advisor stress and foreign hairTrigger
   applyNaturalDrift(state);
@@ -267,16 +273,17 @@ function processUnifiedMissiles(state: GameState): void {
             missile.status = 'impacted';
             // No message needed - already reported
           } else {
-            // Simple probability-based resolution
-            const singleMissileSuccessChance = 0.40;
-            const success = Math.random() < singleMissileSuccessChance;
-
             // Count which interceptor this is
             const interceptorNum = state.missiles.filter(
               m => m.targetMissileId === missile.targetMissileId &&
                    m.type === 'intercept' &&
                    (m.status === 'impacted' || m.status === 'failed' || m.id === missile.id)
             ).length;
+
+            // Probability-based resolution with realistic success rates
+            // First GBI has very low success rate, follow-on GBIs slightly better
+            const singleMissileSuccessChance = interceptorNum === 1 ? 0.04 : 0.35; // 4% first, 35% subsequent
+            const success = Math.random() < singleMissileSuccessChance;
 
             if (success && targetMissile && targetMissile.status === 'inFlight') {
               // Intercept successful
@@ -309,14 +316,20 @@ function processUnifiedMissiles(state: GameState): void {
               state.clock.tMinusSeconds = 0; // Stop the countdown
               state.terminalModeTimer = 120; // 2 minutes for final commands
 
+              // Check for US nuclear launches (legacy + V3 unified system)
+              const hasUSLaunches = (state.usLaunches && state.usLaunches.length > 0) ||
+                (state.missiles && state.missiles.some(m => m.type === 'nuclear_strike' && m.country === 'USA'));
+
               // Generate preliminary outcome
               state.outcome = {
                 chicagoOutcome: 'safe',
-                retaliationType: state.usLaunches && state.usLaunches.length > 0 ? 'nuclear' : 'none',
-                globalWar: false,
+                retaliationType: hasUSLaunches ? 'nuclear' : 'none',
+                globalWar: hasUSLaunches, // US nuclear launch = global war
                 continuityPreserved: true,
                 removedFromPower: false,
-                summaryText: `Threat successfully intercepted at T-${state.clock.tMinusSeconds} seconds. Chicago safe.`,
+                summaryText: hasUSLaunches
+                  ? `Threat successfully intercepted at T-${state.clock.tMinusSeconds} seconds. Chicago safe, but US nuclear retaliation is underway.`
+                  : `Threat successfully intercepted at T-${state.clock.tMinusSeconds} seconds. Chicago safe.`,
                 threatType: 'real',
                 resolutionTime: state.clock.tMinusSeconds,
                 resolutionMethod: 'intercept',
@@ -439,9 +452,14 @@ function resolveIntercepts(state: GameState): void {
         continue;
       }
 
-      // Simple probability-based resolution
-      // Each GBI has ~40% success rate, 2 missiles means higher overall chance
-      const singleMissileSuccessChance = 0.40;
+      // Count which interceptor this is for the track
+      const interceptorNum = state.interceptLaunches.filter(
+        (i) => i.threatTrackId === track.id && (i.status !== 'inFlight')
+      ).length + 1;
+
+      // Probability-based resolution with realistic success rates
+      // First GBI has very low success rate, follow-on GBIs slightly better
+      const singleMissileSuccessChance = interceptorNum === 1 ? 0.04 : 0.35; // 4% first, 35% subsequent
       const success = Math.random() < singleMissileSuccessChance;
 
       if (success) {
@@ -494,6 +512,327 @@ function resolveIntercepts(state: GameState): void {
       }
     }
   }
+}
+
+type ConventionalStrikeState = NonNullable<GameState['conventionalStrikes']>[number];
+type ConventionalStrikeBdaState = NonNullable<ConventionalStrikeState['bda']>;
+type StrikeDamageLevelState = ConventionalStrikeBdaState['commandAndControl'];
+type StrikeLeadershipImpactState = ConventionalStrikeBdaState['leadershipImpact'];
+type ScenarioTimelineEvent = GameState['scenario']['events'][number];
+type ScenarioStateEffect = NonNullable<ScenarioTimelineEvent['stateEffects']>[number];
+type ScenarioAgentOrder = NonNullable<ScenarioTimelineEvent['agentActions']>[number];
+
+function processConventionalStrikes(state: GameState): void {
+  if (!state.conventionalStrikes || state.conventionalStrikes.length === 0) {
+    return;
+  }
+
+  for (const strike of state.conventionalStrikes) {
+    strike.status = strike.status ?? 'inFlight';
+    if (strike.status !== 'inFlight') {
+      continue;
+    }
+
+    if (typeof strike.timeToImpact !== 'number') {
+      strike.timeToImpact = 45;
+      strike.totalFlightTime = strike.totalFlightTime ?? 45;
+    }
+
+    strike.timeToImpact = Math.max(0, strike.timeToImpact - state.clock.tickSeconds);
+    if (strike.timeToImpact <= 0) {
+      strike.status = 'impacted';
+      applyConventionalStrikeImpact(state, strike);
+    }
+  }
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function damageLevelFromScore(score: number): StrikeDamageLevelState {
+  if (score >= 0.75) return 'severe';
+  if (score >= 0.5) return 'moderate';
+  return 'limited';
+}
+
+function describeDamageLevel(level: StrikeDamageLevelState): string {
+  if (level === 'severe') return 'heavily damaged';
+  if (level === 'moderate') return 'degraded';
+  return 'lightly damaged';
+}
+
+function resolveLeadershipImpact(score: number): StrikeLeadershipImpactState {
+  if (score >= 0.8) return 'confirmed';
+  if (score >= 0.56) return 'likely';
+  return 'none';
+}
+
+function buildConventionalStrikeBda(
+  state: GameState,
+  strike: ConventionalStrikeState,
+  targetPosture: GameState['foreignPosture'][keyof GameState['foreignPosture']] | undefined
+): ConventionalStrikeBdaState {
+  const tempo = strike.strikeTempo ?? 'deliberate';
+  const allies = strike.alliedPartners ?? [];
+  const naval = strike.navalAssets ?? [];
+  const targetConfidence = state.threatTracks[0]?.confidenceLaunchOrigin?.[strike.target] ?? 0.35;
+
+  let effectiveness = 0.35;
+  effectiveness += tempo === 'deliberate' ? 0.18 : 0.08;
+  effectiveness += Math.min(0.12, allies.length * 0.04);
+  effectiveness += naval.includes('CarrierStrikeGroup') ? 0.08 : 0;
+  effectiveness += naval.includes('AttackSubmarine') ? 0.07 : 0;
+  effectiveness += naval.includes('AegisDestroyer') ? 0.05 : 0;
+  effectiveness += naval.includes('Cruiser') ? 0.03 : 0;
+  effectiveness += naval.includes('NavalTaskForce') ? 0.04 : 0;
+  effectiveness += Math.min(0.2, targetConfidence * 0.18);
+  effectiveness += state.usPosture.defcon.STRATCOM <= 2 ? 0.04 : 0;
+
+  if ((targetPosture?.hairTrigger ?? 0.5) > 0.75) {
+    effectiveness -= 0.06; // Higher alert targets disperse assets faster.
+  }
+
+  effectiveness = clampNumber(effectiveness, 0.15, 0.95);
+
+  const commandScore = clampNumber(effectiveness + (tempo === 'deliberate' ? 0.05 : -0.01), 0, 1);
+  const airDefenseScore = clampNumber(
+    effectiveness +
+      (naval.includes('AegisDestroyer') ? 0.1 : 0) +
+      (naval.includes('CarrierStrikeGroup') ? 0.05 : 0) -
+      0.04,
+    0,
+    1
+  );
+  const launchInfrastructureScore = clampNumber(
+    effectiveness + (naval.includes('AttackSubmarine') ? 0.09 : 0) + (tempo === 'hipshot' ? -0.06 : 0.02),
+    0,
+    1
+  );
+
+  const leadershipScore = clampNumber(
+    effectiveness + (tempo === 'deliberate' ? 0.08 : -0.04) + (allies.length >= 2 ? 0.03 : 0),
+    0,
+    1
+  );
+  const leadershipImpact = resolveLeadershipImpact(leadershipScore);
+  const leadershipImpactConfidence =
+    leadershipImpact === 'confirmed'
+      ? clampNumber(0.55 + leadershipScore * 0.45, 0, 0.98)
+      : leadershipImpact === 'likely'
+        ? clampNumber(0.5 + leadershipScore * 0.4, 0, 0.92)
+        : clampNumber(0.5 + (1 - leadershipScore) * 0.35, 0, 0.9);
+
+  let retaliationPressureDelta = leadershipImpact === 'confirmed' ? 0.2 : leadershipImpact === 'likely' ? 0.14 : 0.08;
+  retaliationPressureDelta += tempo === 'hipshot' ? 0.03 : 0;
+  retaliationPressureDelta -= allies.length > 0 ? 0.02 : 0;
+  retaliationPressureDelta = clampNumber(retaliationPressureDelta, 0.04, 0.3);
+
+  const commandAndControl = damageLevelFromScore(commandScore);
+  const airDefense = damageLevelFromScore(airDefenseScore);
+  const launchInfrastructure = damageLevelFromScore(launchInfrastructureScore);
+
+  const keyEffects: string[] = [
+    `Command network ${describeDamageLevel(commandAndControl)}.`,
+    `Air defense coverage ${describeDamageLevel(airDefense)}.`,
+    `Launch infrastructure ${describeDamageLevel(launchInfrastructure)}.`,
+  ];
+
+  if (leadershipImpact === 'confirmed') {
+    keyEffects.push('Multiple leadership compounds were hit; senior leadership casualties are confirmed.');
+  } else if (leadershipImpact === 'likely') {
+    keyEffects.push('Signals and imagery point to likely senior leadership casualties, pending final confirmation.');
+  } else {
+    keyEffects.push('No reliable sign of leadership casualties yet.');
+  }
+
+  return {
+    commandAndControl,
+    airDefense,
+    launchInfrastructure,
+    leadershipImpact,
+    leadershipImpactConfidence,
+    retaliationPressureDelta,
+    keyEffects,
+  };
+}
+
+function applyConventionalStrikeImpact(state: GameState, strike: ConventionalStrikeState): void {
+  const target = strike.target;
+  const tempo = strike.strikeTempo ?? 'deliberate';
+  const targetPosture = state.foreignPosture[target as keyof typeof state.foreignPosture];
+  const bda = buildConventionalStrikeBda(state, strike, targetPosture);
+  strike.bda = bda;
+  strike.bdaResolvedAtTMinus = state.clock.tMinusSeconds;
+
+  if (targetPosture) {
+    targetPosture.hairTrigger = clampNumber((targetPosture.hairTrigger ?? 0.5) + bda.retaliationPressureDelta, 0, 1);
+    if (!targetPosture.nuclearAlertLevel || targetPosture.nuclearAlertLevel.toUpperCase() === 'NORMAL') {
+      targetPosture.nuclearAlertLevel = 'ELEVATED';
+    }
+    if (bda.leadershipImpact === 'confirmed') {
+      targetPosture.nuclearAlertLevel = 'HIGH';
+      targetPosture.hotlineStatus = 'closed';
+      state.activeHotlines = state.activeHotlines.filter((h) => h.country !== target);
+    }
+
+    if (bda.commandAndControl === 'severe') {
+      targetPosture.commsStatus = 'disrupted';
+    } else if (!targetPosture.commsStatus || targetPosture.commsStatus === 'normal') {
+      targetPosture.commsStatus = 'degraded';
+    }
+  }
+
+  // Strike BDA updates attribution confidence in a deterministic way.
+  if (state.threatTracks.length > 0) {
+    const track = state.threatTracks[0];
+    const currentConfidence = track.confidenceLaunchOrigin[target] ?? 0;
+    const confidenceDeltaBase = target === state.scenario.trueAttribution ? 0.1 : 0.04;
+    const confidenceDeltaByDamage =
+      bda.commandAndControl === 'severe' ? 0.06 : bda.commandAndControl === 'moderate' ? 0.04 : 0.02;
+    const confidenceDelta = confidenceDeltaBase + confidenceDeltaByDamage;
+    track.confidenceLaunchOrigin = {
+      ...track.confidenceLaunchOrigin,
+      [target]: clampNumber(currentConfidence + confidenceDelta, 0, 0.98),
+    };
+  }
+
+  const panicDelta = (tempo === 'hipshot' ? 0.03 : 0.02) + (bda.leadershipImpact === 'confirmed' ? 0.03 : bda.leadershipImpact === 'likely' ? 0.02 : 0.01);
+  state.domestic.panicLevel = clampNumber(state.domestic.panicLevel + panicDelta, 0, 1);
+  state.advisors.cjcs.loyalty = clampNumber(state.advisors.cjcs.loyalty + 0.04, 0, 1);
+  state.advisors.baerington.stress = clampNumber(
+    state.advisors.baerington.stress + (bda.leadershipImpact === 'confirmed' ? 0.1 : 0.05),
+    0,
+    1
+  );
+
+  const leadershipSummary =
+    bda.leadershipImpact === 'confirmed'
+      ? 'confirmed senior leadership casualties'
+      : bda.leadershipImpact === 'likely'
+        ? 'likely senior leadership casualties'
+        : 'no confirmed leadership casualties';
+  const confidencePct = Math.round(bda.leadershipImpactConfidence * 100);
+
+  const systemMessage: ChatMessage = {
+    id: `msg_${Date.now()}_conventional_impact`,
+    timestamp: Date.now(),
+    role: 'system',
+    content: `STRIKE RESULT (${target}): Command network ${describeDamageLevel(bda.commandAndControl)}, air defenses ${describeDamageLevel(
+      bda.airDefense
+    )}, and launch sites ${describeDamageLevel(bda.launchInfrastructure)}. Leadership impact: ${leadershipSummary} (${confidencePct}% confidence).`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(systemMessage);
+
+  const cjcsMessage: ChatMessage = {
+    id: `msg_${Date.now()}_cjcs_bda`,
+    timestamp: Date.now() + 1000,
+    role: 'advisor',
+    from: 'cjcs',
+    content: `${getSalutation(state.genderPreference, true)}, first damage report is in: ${bda.keyEffects[0]} ${bda.keyEffects[1]} ${bda.keyEffects[3]} Next step: use /intel strike for follow-on options, or /hotline ${target} if you want to calm escalation.`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(cjcsMessage);
+
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: Conventional strike impact resolved on ${target} (leadership=${bda.leadershipImpact}, confidence=${confidencePct}%)`
+  );
+}
+
+function applyScenarioStateEffect(state: GameState, effect: ScenarioStateEffect): void {
+  switch (effect.type) {
+    case 'SET_COMMS_STATUS': {
+      const posture = state.foreignPosture[effect.country as keyof typeof state.foreignPosture];
+      if (posture) {
+        posture.commsStatus = effect.commsStatus;
+      }
+      break;
+    }
+    case 'SET_HOTLINE_STATUS': {
+      const posture = state.foreignPosture[effect.country as keyof typeof state.foreignPosture];
+      if (posture) {
+        posture.hotlineStatus = effect.hotlineStatus;
+        if (effect.hotlineStatus === 'closed' && state.activeHotlines.length > 0) {
+          state.activeHotlines = state.activeHotlines.filter((h) => h.country !== effect.country);
+        }
+      }
+      break;
+    }
+    case 'SET_NUCLEAR_ALERT_LEVEL': {
+      const posture = state.foreignPosture[effect.country as keyof typeof state.foreignPosture];
+      if (posture) {
+        posture.nuclearAlertLevel = effect.nuclearAlertLevel;
+      }
+      break;
+    }
+    case 'ADJUST_HAIR_TRIGGER': {
+      const posture = state.foreignPosture[effect.country as keyof typeof state.foreignPosture];
+      if (posture) {
+        posture.hairTrigger = Math.min(1, Math.max(0, (posture.hairTrigger ?? 0.5) + effect.delta));
+      }
+      break;
+    }
+    case 'ADJUST_DOMESTIC_PANIC': {
+      state.domestic.panicLevel = Math.min(1, Math.max(0, state.domestic.panicLevel + effect.delta));
+      break;
+    }
+    case 'SET_PUBLIC_ALERTED': {
+      state.domestic.publicAlerted = effect.value;
+      break;
+    }
+    case 'SET_ATTRIBUTION_CONFIDENCE': {
+      if (state.threatTracks.length > 0) {
+        state.threatTracks[0].confidenceLaunchOrigin = {
+          ...state.threatTracks[0].confidenceLaunchOrigin,
+          ...Object.fromEntries(
+            Object.entries(effect.values).map(([country, value]) => [country, Math.min(1, Math.max(0, value))])
+          ),
+        };
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function executeScenarioAgentAction(state: GameState, action: ScenarioAgentOrder): void {
+  const payload = { ...action.payload };
+  if (action.orderType === 'CONVENTIONAL_STRIKE') {
+    payload.launchedBy = 'agent';
+  }
+
+  const orderResult = applyOrder(state, {
+    orderType: action.orderType,
+    payload,
+    timestamp: Date.now(),
+  });
+
+  const advisorNote: ChatMessage = {
+    id: `msg_${Date.now()}_agent_action_${action.advisor}`,
+    timestamp: Date.now(),
+    role: 'advisor',
+    from: action.advisor,
+    content: `${getSalutation(state.genderPreference, true)}, initiating ${action.orderType.toLowerCase()} protocol. ${action.rationale}`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(advisorNote);
+
+  const actionResultMessage: ChatMessage = {
+    id: `msg_${Date.now()}_agent_action_result`,
+    timestamp: Date.now() + 250,
+    role: 'system',
+    content: orderResult.success
+      ? `AGENT ACTION EXECUTED: ${action.orderType} -> ${orderResult.message}`
+      : `AGENT ACTION BLOCKED: ${action.orderType} -> ${orderResult.message}`,
+    tMinus: state.clock.tMinusSeconds,
+  };
+  state.messages.push(actionResultMessage);
+
+  state.eventLog.push(
+    `T-${state.clock.tMinusSeconds}s: Agent action ${action.orderType} by ${action.advisor} (${orderResult.success ? 'executed' : 'blocked'})`
+  );
 }
 
 /**
@@ -670,6 +1009,10 @@ async function triggerScenarioEvents(state: GameState): Promise<void> {
     return;
   }
 
+  if (!state.deliveredScenarioEvents) {
+    state.deliveredScenarioEvents = [];
+  }
+
   // Check if current T-minus matches any scenario events
   // Allow a 2-second window to account for tick timing
   const matchingEvents = scenario.events.filter(
@@ -677,10 +1020,29 @@ async function triggerScenarioEvents(state: GameState): Promise<void> {
   );
 
   for (const event of matchingEvents) {
+    const eventKey = `${event.atTMinus}:${event.description}`;
+    if (state.deliveredScenarioEvents.includes(eventKey)) {
+      continue;
+    }
+    state.deliveredScenarioEvents.push(eventKey);
+
     // Add event to log (only once)
-    const logEntry = `T-${currentTMinus}s: ${event.description}`;
+    const logEntry = `T-${event.atTMinus}s: ${event.description}`;
     if (!state.eventLog.includes(logEntry)) {
       state.eventLog.push(logEntry);
+    }
+
+    if (event.stateEffects && event.stateEffects.length > 0) {
+      for (const effect of event.stateEffects) {
+        applyScenarioStateEffect(state, effect);
+      }
+      state.eventLog.push(`T-${event.atTMinus}s: Scenario state effects applied (${event.stateEffects.length})`);
+    }
+
+    if (event.agentActions && event.agentActions.length > 0) {
+      for (const action of event.agentActions) {
+        executeScenarioAgentAction(state, action);
+      }
     }
 
     // If this event should trigger an advisor comment, add it (with deduplication)

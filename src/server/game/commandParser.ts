@@ -1,8 +1,9 @@
 /**
- * Command Parser - Reliable keyword-based command detection
+ * Command Parser - slash and plain-English order detection
  *
- * This provides fast, deterministic command parsing without relying on AI.
- * Used as the primary command detection method before falling back to AI.
+ * Supports both:
+ * - Explicit slash commands (e.g., /intercept, /hotline)
+ * - Clear plain-English directives (e.g., "Authorize intercept now")
  */
 
 import { Order, OrderType } from '../../shared/types/api';
@@ -13,24 +14,33 @@ export interface ParsedCommand {
   feedback?: string;
 }
 
-interface CommandPattern {
-  patterns: RegExp[];
+interface SlashCommand {
+  aliases: string[]; // e.g., ['intercept', 'gbi']
   orderType: OrderType;
-  extractPayload: (match: RegExpMatchArray, fullText: string) => Record<string, any>;
+  extractPayload: (args: string) => Record<string, any>;
   feedback: string;
 }
 
 // Extract numbers from text
 function extractNumber(text: string, defaultVal: number = 2): number {
   const match = text.match(/\b(\d+)\b/);
-  if (match) {
-    const num = parseInt(match[1], 10);
+  const raw = match?.[1];
+  if (raw) {
+    const num = parseInt(raw, 10);
     if (num >= 1 && num <= 10) return num;
   }
   // Check for word numbers
   const wordNumbers: Record<string, number> = {
-    'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
-    'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
   };
   for (const [word, num] of Object.entries(wordNumbers)) {
     if (text.toLowerCase().includes(word)) return num;
@@ -41,43 +51,55 @@ function extractNumber(text: string, defaultVal: number = 2): number {
 // Extract country from text (adversaries and allies)
 function extractCountry(text: string): string | null {
   const lower = text.toLowerCase();
+
+  const has = (pattern: RegExp): boolean => pattern.test(lower);
+
   // Adversaries
-  if (lower.includes('russia') || lower.includes('moscow') || lower.includes('kremlin')) return 'Russia';
-  if (lower.includes('china') || lower.includes('beijing') || lower.includes('prc')) return 'China';
-  if (lower.includes('dprk') || lower.includes('north korea') || lower.includes('pyongyang')) return 'DPRK';
-  if (lower.includes('iran') || lower.includes('tehran')) return 'Iran';
-  // Allies
-  if (lower.includes('uk') || lower.includes('britain') || lower.includes('london') || lower.includes('united kingdom')) return 'UK';
-  if (lower.includes('france') || lower.includes('paris') || lower.includes('french')) return 'France';
-  if (lower.includes('nato') || lower.includes('alliance') || lower.includes('brussels')) return 'NATO';
-  if (lower.includes('israel') || lower.includes('tel aviv') || lower.includes('jerusalem') || lower.includes('mossad')) return 'Israel';
-  if (lower.includes('japan') || lower.includes('tokyo') || lower.includes('japanese')) return 'Japan';
-  if (lower.includes('south korea') || lower.includes('seoul') || lower.includes('rok')) return 'SouthKorea';
+  if (has(/\b(russia|moscow|kremlin)\b/)) return 'Russia';
+  if (has(/\b(china|beijing|prc)\b/)) return 'China';
+  if (has(/\b(dprk|north korea|pyongyang)\b/)) return 'DPRK';
+  if (has(/\b(iran|tehran)\b/)) return 'Iran';
+  // Five Eyes Allies
+  if (has(/\b(uk|britain|london|united kingdom)\b/)) return 'UK';
+  if (has(/\b(canada|ottawa)\b/)) return 'Canada';
+  if (has(/\b(australia|canberra)\b/)) return 'Australia';
+  if (has(/\b(new zealand|newzealand|wellington)\b/)) return 'NewZealand';
+  // Other Allies
+  if (has(/\b(france|paris|french)\b/)) return 'France';
+  if (has(/\b(nato|alliance|brussels)\b/)) return 'NATO';
+  if (has(/\b(israel|tel aviv|jerusalem|mossad)\b/)) return 'Israel';
+  if (has(/\b(japan|tokyo|japanese)\b/)) return 'Japan';
+  if (has(/\b(south korea|southkorea|seoul|rok)\b/)) return 'SouthKorea';
   return null;
 }
 
 // Extract DEFCON level
 function extractDefconLevel(text: string): number | null {
-  const match = text.match(/defcon\s*(\d)/i);
-  if (match) {
-    const level = parseInt(match[1], 10);
-    if (level >= 1 && level <= 5) return level;
+  const match = text.match(/\b([1-5])\b/);
+  const raw = match?.[1];
+  if (raw) {
+    return parseInt(raw, 10);
   }
   // Word versions
   const wordLevels: Record<string, number> = {
-    'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
   };
   for (const [word, level] of Object.entries(wordLevels)) {
-    if (text.toLowerCase().includes(`defcon ${word}`)) return level;
+    if (text.toLowerCase().includes(word)) return level;
   }
   return null;
 }
 
 // Extract auth code for nuclear launch
 function extractAuthCode(text: string): string | null {
-  // Look for patterns like ALPHA-7, BRAVO-3, etc.
-  const match = text.match(/\b([A-Z]+[-\s]?\d+)\b/i);
-  return match ? match[1].toUpperCase().replace(/\s/g, '-') : null;
+  // Launch codes are 8-character alphanumeric strings (e.g., H7K3M2NP)
+  // Characters used: ABCDEFGHJKLMNPQRSTUVWXYZ23456789 (no I, O, 0, 1 to avoid confusion)
+  const match = text.match(/\b([A-HJ-NP-Z2-9]{8})\b/i);
+  return match?.[1] ? match[1].toUpperCase() : null;
 }
 
 // Extract gender preference
@@ -89,45 +111,136 @@ function extractGenderPreference(text: string): 'male' | 'female' | 'nonbinary' 
   return null;
 }
 
-// Command patterns
-const COMMAND_PATTERNS: CommandPattern[] = [
+// Extract strike tempo (fast "hipshot" vs deliberate package)
+function extractStrikeTempo(text: string): 'hipshot' | 'deliberate' {
+  const lower = text.toLowerCase();
+  if (
+    lower.includes('hipshot') ||
+    lower.includes('rapid') ||
+    lower.includes('quick') ||
+    lower.includes('immediate') ||
+    /\b10\s*minute\b/.test(lower) ||
+    /\bten\s*minute\b/.test(lower)
+  ) {
+    return 'hipshot';
+  }
+  if (
+    lower.includes('deliberate') ||
+    lower.includes('thorough') ||
+    lower.includes('phased') ||
+    lower.includes('full package')
+  ) {
+    return 'deliberate';
+  }
+  return 'deliberate';
+}
+
+// Extract allied partners mentioned in text
+function extractAlliedPartners(text: string): string[] {
+  const lower = text.toLowerCase();
+  const allies: string[] = [];
+
+  const allyMatchers: Array<[string, RegExp]> = [
+    ['UK', /\b(uk|britain|united kingdom|london)\b/],
+    ['Canada', /\b(canada|ottawa)\b/],
+    ['Australia', /\b(australia|canberra)\b/],
+    ['NewZealand', /\b(new zealand|newzealand|wellington)\b/],
+    ['France', /\b(france|paris|french)\b/],
+    ['NATO', /\b(nato|alliance|brussels)\b/],
+    ['Israel', /\b(israel|tel aviv|jerusalem)\b/],
+    ['Japan', /\b(japan|tokyo)\b/],
+    ['SouthKorea', /\b(south korea|southkorea|seoul|rok)\b/],
+  ];
+
+  for (const [ally, matcher] of allyMatchers) {
+    if (matcher.test(lower)) {
+      allies.push(ally);
+    }
+  }
+
+  return allies;
+}
+
+// Extract naval assets referenced in strike planning
+function extractNavalAssets(text: string): string[] {
+  const lower = text.toLowerCase();
+  const assets: string[] = [];
+
+  if (/\b(carrier|carrier strike group|csg)\b/.test(lower)) assets.push('CarrierStrikeGroup');
+  if (/\b(destroyer|ddg|aegis)\b/.test(lower)) assets.push('AegisDestroyer');
+  if (/\b(submarine|ssn|ssgn)\b/.test(lower)) assets.push('AttackSubmarine');
+  if (/\b(cruiser|cg)\b/.test(lower)) assets.push('Cruiser');
+  if (/\b(fleet|naval|task force)\b/.test(lower) && assets.length === 0) assets.push('NavalTaskForce');
+
+  return assets;
+}
+
+function looksLikeQuestion(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.includes('?')) return true;
+  return /^(what|why|how|when|where|who|which|can|could|would|should|is|are|do|does|did|will|may)\b/.test(
+    lower
+  );
+}
+
+function looksLikeDirective(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (looksLikeQuestion(lower)) return false;
+
+  // "we should" / "could we" style phrasing is usually deliberation, not execution
+  if (/\b(should|could|would)\b/.test(lower) && !/\b(i order|i authorize|execute|do it|go ahead|proceed)\b/.test(lower)) {
+    return false;
+  }
+
+  if (
+    /^(please\s+)?(authorize|launch|fire|send|open|set|raise|lower|issue|order|deploy|activate|convene|consult|call|contact|abort|cancel|recall|evacuate|warn|alert|coordinate|prepare|task|execute|give|show|brief)\b/.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  if (/^(intercept|gbi|hotline|defcon|evacuate|cog|thaad|cabinet|strike|nuke|abort|naval|intel)\b/.test(lower)) {
+    return true;
+  }
+
+  if (/\b(i order|i authorize|go ahead with|proceed with)\b/.test(lower)) {
+    return true;
+  }
+
+  return false;
+}
+
+// Canonical command definitions used by slash and natural-language parsing
+const SLASH_COMMANDS: SlashCommand[] = [
   // INTERCEPT
   {
-    patterns: [
-      /\b(intercept|shoot\s*(it\s*)?down|launch\s*gbi|engage\s*(the\s*)?(threat|missile)|defend|stop\s*(the\s*)?(missile|threat))\b/i,
-      /\bgbi\b/i,
-    ],
+    aliases: ['intercept', 'gbi'],
     orderType: 'AUTHORIZE_INTERCEPT',
-    extractPayload: (_match, fullText) => ({
-      interceptorCount: extractNumber(fullText, 2),
+    extractPayload: (args) => ({
+      interceptorCount: extractNumber(args, 2),
     }),
     feedback: 'Authorizing GBI intercept...',
   },
 
-  // HOTLINE (adversaries and allies)
+  // HOTLINE
   {
-    patterns: [
-      /\b(hotline|call|contact|phone|reach\s*out\s*to)\s*(russia|moscow|kremlin|china|beijing|prc|uk|britain|france|paris|nato|israel|japan|tokyo|south\s*korea|seoul)\b/i,
-      /\bopen\s*(a\s*)?(line|channel|communication)\s*(to|with)\s*(russia|china|uk|france|nato|israel|japan|south\s*korea)\b/i,
-      /\b(verify|confirm|check)\s*(with)\s*(uk|britain|france|nato|israel|japan|south\s*korea|allies)\b/i,
-    ],
+    aliases: ['hotline', 'call', 'contact'],
     orderType: 'OPEN_HOTLINE',
-    extractPayload: (_match, fullText) => ({
-      nation: extractCountry(fullText) || 'Russia',
+    extractPayload: (args) => ({
+      nation: extractCountry(args) || 'Russia',
     }),
     feedback: 'Opening hotline...',
   },
 
   // DEFCON
   {
-    patterns: [
-      /\bdefcon\s*[1-5]\b/i,
-      /\bdefcon\s*(one|two|three|four|five)\b/i,
-      /\b(go\s*to|set|change)\s*defcon\b/i,
-    ],
+    aliases: ['defcon'],
     orderType: 'SET_DEFCON',
-    extractPayload: (_match, fullText) => {
-      const level = extractDefconLevel(fullText);
+    extractPayload: (args) => {
+      const level = extractDefconLevel(args);
       return {
         command: 'STRATCOM',
         level: level || 1,
@@ -136,14 +249,9 @@ const COMMAND_PATTERNS: CommandPattern[] = [
     feedback: 'Setting DEFCON level...',
   },
 
-  // WARN PUBLIC
+  // WARN PUBLIC / ALERT
   {
-    patterns: [
-      /\b(warn|alert)\s*(the\s*)?(public|people|citizens|chicago)\b/i,
-      /\b(issue|send)\s*(a\s*)?(public\s*)?(warning|alert)\b/i,
-      /\bemergency\s*(broadcast|alert)\b/i,
-      /\beas\b/i,
-    ],
+    aliases: ['alert', 'warn'],
     orderType: 'WARN_PUBLIC',
     extractPayload: () => ({}),
     feedback: 'Issuing public warning...',
@@ -151,11 +259,7 @@ const COMMAND_PATTERNS: CommandPattern[] = [
 
   // EVACUATE
   {
-    patterns: [
-      /\bevacuat(e|ion)\b/i,
-      /\b(clear|empty)\s*(the\s*)?city\b/i,
-      /\bget\s*(people|everyone)\s*out\b/i,
-    ],
+    aliases: ['evacuate', 'evac'],
     orderType: 'EVACUATE_CITY',
     extractPayload: () => ({
       city: 'Chicago',
@@ -165,11 +269,7 @@ const COMMAND_PATTERNS: CommandPattern[] = [
 
   // CONTINUITY OF GOVERNMENT
   {
-    patterns: [
-      /\b(cog|continuity)\b/i,
-      /\bsuccessor|succession\b/i,
-      /\bprotect\s*(the\s*)?(government|leadership)\b/i,
-    ],
+    aliases: ['cog', 'continuity'],
     orderType: 'AUTHORIZE_CONTINUITY',
     extractPayload: () => ({}),
     feedback: 'Activating Continuity of Government...',
@@ -177,10 +277,7 @@ const COMMAND_PATTERNS: CommandPattern[] = [
 
   // DEPLOY THAAD
   {
-    patterns: [
-      /\bthaad\b/i,
-      /\bterminal\s*(defense|phase)\b/i,
-    ],
+    aliases: ['thaad'],
     orderType: 'DEPLOY_THAAD',
     extractPayload: () => ({
       location: 'Chicago',
@@ -190,22 +287,37 @@ const COMMAND_PATTERNS: CommandPattern[] = [
 
   // CONSULT CABINET
   {
-    patterns: [
-      /\b(consult|convene|gather)\s*(the\s*)?(cabinet|nsc|council)\b/i,
-      /\bcabinet\s*meeting\b/i,
-    ],
+    aliases: ['cabinet', 'nsc'],
     orderType: 'CONSULT_CABINET',
     extractPayload: () => ({}),
     feedback: 'Convening cabinet...',
   },
 
+  // REQUEST INTEL / OPTIONS
+  {
+    aliases: ['intel', 'options'],
+    orderType: 'REQUEST_INTEL',
+    extractPayload: (args) => ({
+      topic: args.trim() || 'general',
+      query: args.trim() || 'current options',
+    }),
+    feedback: 'Compiling decision options...',
+  },
+
+  // REQUEST NAVAL OPTIONS
+  {
+    aliases: ['naval', 'fleet'],
+    orderType: 'REQUEST_INTEL',
+    extractPayload: (args) => ({
+      topic: 'naval',
+      query: args.trim() || 'naval posture',
+    }),
+    feedback: 'Requesting naval posture options...',
+  },
+
   // VIEW SETTINGS
   {
-    patterns: [
-      /^\/settings\b/i,
-      /^settings\b/i,
-      /\b(show|view|display)\s*settings\b/i,
-    ],
+    aliases: ['settings'],
     orderType: 'VIEW_SETTINGS',
     extractPayload: () => ({}),
     feedback: 'Displaying settings...',
@@ -213,15 +325,10 @@ const COMMAND_PATTERNS: CommandPattern[] = [
 
   // SET GENDER PREFERENCE
   {
-    patterns: [
-      /^\/gender\b/i,
-      /^gender\b/i,
-      /\b(set|change)\s*gender\b/i,
-      /\b(set|change)\s*salutation\b/i,
-    ],
+    aliases: ['gender', 'salutation'],
     orderType: 'SET_GENDER',
-    extractPayload: (_match, fullText) => {
-      const preference = extractGenderPreference(fullText);
+    extractPayload: (args) => {
+      const preference = extractGenderPreference(args);
       return {
         preference: preference || 'nonbinary',
       };
@@ -229,78 +336,276 @@ const COMMAND_PATTERNS: CommandPattern[] = [
     feedback: 'Updating gender preference...',
   },
 
-  // NUCLEAR LAUNCH (requires auth code)
+  // CONVENTIONAL STRIKE (Tomahawk missiles - NOT nuclear)
   {
-    patterns: [
-      /\b(launch|strike|nuke|retaliat|nuclear)\b/i,
-    ],
-    orderType: 'LAUNCH_RETALIATION',
-    extractPayload: (_match, fullText) => {
-      const country = extractCountry(fullText);
-      const authCode = extractAuthCode(fullText);
+    aliases: ['strike', 'tomahawk', 'conventional'],
+    orderType: 'CONVENTIONAL_STRIKE',
+    extractPayload: (args) => {
+      const country = extractCountry(args);
       return {
-        target: country || 'Russia',
+        target: country || null,
+        strikeTempo: extractStrikeTempo(args),
+        alliedPartners: extractAlliedPartners(args),
+        navalAssets: extractNavalAssets(args),
+      };
+    },
+    feedback: 'Authorizing conventional strike...',
+  },
+
+  // NUCLEAR LAUNCH (requires auth code and target)
+  {
+    aliases: ['nuke', 'launch', 'retaliate'],
+    orderType: 'LAUNCH_RETALIATION',
+    extractPayload: (args) => {
+      const country = extractCountry(args);
+      const authCode = extractAuthCode(args);
+      return {
+        target: country || null,
         authCode: authCode || '',
       };
     },
     feedback: 'Processing nuclear launch authorization...',
   },
+
+  // ABORT NUCLEAR LAUNCH
+  {
+    aliases: ['abort', 'abort-launch', 'cancel-launch', 'abort-nuke'],
+    orderType: 'ABORT_LAUNCH',
+    extractPayload: (args) => {
+      const country = extractCountry(args);
+      return {
+        target: country || null, // null = abort all
+      };
+    },
+    feedback: 'Attempting to abort nuclear launch...',
+  },
+
+  // RECALL CONVENTIONAL STRIKE PACKAGES
+  {
+    aliases: ['recall', 'stand-down', 'recall-strike'],
+    orderType: 'RECALL_BOMBERS',
+    extractPayload: (args) => {
+      const country = extractCountry(args);
+      return {
+        target: country || undefined,
+      };
+    },
+    feedback: 'Recalling in-flight conventional strike packages...',
+  },
+
+  // CANCEL ORDER
+  {
+    aliases: ['cancel', 'cancel-order'],
+    orderType: 'CANCEL_ORDER',
+    extractPayload: (args) => {
+      const lower = args.toLowerCase();
+      const country = extractCountry(args);
+      const parsedOrderType: OrderType | undefined =
+        /\b(strike|tomahawk|conventional)\b/.test(lower)
+          ? 'CONVENTIONAL_STRIKE'
+          : /\b(nuke|nuclear|launch|retaliat)\b/.test(lower)
+            ? 'LAUNCH_RETALIATION'
+            : /\b(intercept|gbi)\b/.test(lower)
+              ? 'AUTHORIZE_INTERCEPT'
+              : undefined;
+      return {
+        orderType: parsedOrderType,
+        target: country || undefined,
+      };
+    },
+    feedback: 'Cancelling selected order...',
+  },
 ];
 
+function parseSlashAlias(commandName: string, args: string): ParsedCommand {
+  for (const cmd of SLASH_COMMANDS) {
+    if (cmd.aliases.includes(commandName)) {
+      const payload = cmd.extractPayload(args);
+
+      // Special handling for conventional strike - needs target
+      if (cmd.orderType === 'CONVENTIONAL_STRIKE') {
+        if (!payload.target) {
+          return {
+            matched: true,
+            feedback: 'Conventional strike requires a target country. Example: /strike Russia',
+          };
+        }
+      }
+
+      // Special handling for nuclear launch - needs auth code and target
+      if (cmd.orderType === 'LAUNCH_RETALIATION') {
+        if (!payload.authCode || !payload.target) {
+          return {
+            matched: true,
+            feedback: 'Nuclear launch requires both an authorization code and target country. Example: /nuke H7K3M2NP Russia',
+          };
+        }
+      }
+
+      return {
+        matched: true,
+        order: {
+          orderType: cmd.orderType,
+          payload,
+          timestamp: Date.now(),
+        },
+        feedback: cmd.feedback,
+      };
+    }
+  }
+
+  return {
+    matched: true,
+    feedback: `Unknown command: /${commandName}. Type / to see available commands.`,
+  };
+}
+
+function inferNaturalCommandAlias(message: string): string | null {
+  const lower = message.toLowerCase();
+
+  // Nuclear launch / abort should be checked first so they don't collide with generic "strike" parsing
+  if (
+    /\b(abort|recall|cancel)\b/.test(lower) &&
+    /\b(launch|missile|nuke|nuclear)\b/.test(lower)
+  ) {
+    return 'abort';
+  }
+
+  // Conventional package recall and generic cancellation
+  if (/\b(recall|stand down|withdraw)\b/.test(lower) && /\b(strike|tomahawk|package|bombers?)\b/.test(lower)) {
+    return 'recall';
+  }
+
+  if (/\b(cancel|revoke|withdraw)\b/.test(lower) && /\b(order|orders|strike|tomahawk|conventional)\b/.test(lower)) {
+    return 'cancel';
+  }
+
+  if (
+    (/\b(nuke|nuclear|retaliat)\b/.test(lower) ||
+      (/\blaunch\b/.test(lower) && !!extractAuthCode(message))) &&
+    /\b(russia|china|dprk|north korea|iran)\b/.test(lower)
+  ) {
+    return 'nuke';
+  }
+
+  if (/\b(intercept|gbi|interceptor)\b/.test(lower)) {
+    return 'intercept';
+  }
+
+  if (
+    /\b(defcon)\b/.test(lower) ||
+    /\b(raise alert level|set alert level)\b/.test(lower)
+  ) {
+    return 'defcon';
+  }
+
+  if (/\b(hotline|call|contact|talk to|speak with)\b/.test(lower) && !!extractCountry(message)) {
+    return 'hotline';
+  }
+
+  if (/\b(continuity of government|continuity|cog)\b/.test(lower)) {
+    return 'cog';
+  }
+
+  if (/\b(cabinet|nsc|national security council)\b/.test(lower)) {
+    return 'cabinet';
+  }
+
+  if (/\b(thaad)\b/.test(lower)) {
+    return 'thaad';
+  }
+
+  if (/\b(evacuate|evacuation)\b/.test(lower)) {
+    return 'evacuate';
+  }
+
+  if (/\b(alert public|warn public|issue warning|public warning|emergency alert)\b/.test(lower)) {
+    return 'alert';
+  }
+
+  if (
+    /\b(strike|tomahawk|conventional)\b/.test(lower) &&
+    /\b(russia|china|dprk|north korea|iran)\b/.test(lower)
+  ) {
+    return 'strike';
+  }
+
+  if (/\b(naval|fleet|carrier|destroyer|submarine|task force|aegis)\b/.test(lower)) {
+    return 'naval';
+  }
+
+  if (/\b(allies|coalition|partner nations|coordinate with allies|nato)\b/.test(lower)) {
+    return 'intel';
+  }
+
+  if (/\b(options|courses of action|coa|intel brief|intelligence update)\b/.test(lower)) {
+    return 'intel';
+  }
+
+  return null;
+}
+
 /**
- * Parse a user message for commands
- * Returns matched order or null if no command detected
+ * Parse a user message for executable commands
+ * Returns matched order or null if no command detected.
  */
 export function parseCommand(message: string): ParsedCommand {
   const trimmed = message.trim();
 
-  // Skip very short messages or questions
-  if (trimmed.length < 3) {
+  if (!trimmed) {
     return { matched: false };
   }
 
-  // Check each command pattern
-  for (const cmd of COMMAND_PATTERNS) {
-    for (const pattern of cmd.patterns) {
-      const match = trimmed.match(pattern);
-      if (match) {
-        const payload = cmd.extractPayload(match, trimmed);
-
-        // Special handling for nuclear launch - needs auth code and target
-        if (cmd.orderType === 'LAUNCH_RETALIATION') {
-          if (!payload.authCode || !payload.target) {
-            // Don't match incomplete nuclear commands
-            continue;
-          }
-        }
-
-        return {
-          matched: true,
-          order: {
-            orderType: cmd.orderType,
-            payload,
-            timestamp: Date.now(),
-          },
-          feedback: cmd.feedback,
-        };
-      }
-    }
+  // Parse explicit slash command first
+  if (trimmed.startsWith('/')) {
+    const spaceIndex = trimmed.indexOf(' ');
+    const commandName = (spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex)).toLowerCase();
+    const args = spaceIndex === -1 ? '' : trimmed.slice(spaceIndex + 1);
+    return parseSlashAlias(commandName, args);
   }
 
-  return { matched: false };
+  // Parse clear plain-English directives
+  if (!looksLikeDirective(trimmed)) {
+    return { matched: false };
+  }
+
+  const inferredAlias = inferNaturalCommandAlias(trimmed);
+  if (!inferredAlias) {
+    return { matched: false };
+  }
+
+  return parseSlashAlias(inferredAlias, trimmed);
 }
 
 /**
- * Get help text for available commands
+ * Get help text for available commands.
+ * These actions can be issued as slash commands OR plain-English directives.
  */
 export function getCommandHelp(): string {
   return `Available commands:
-- "Launch intercept" or "shoot it down" - Launch GBI interceptors
-- "Hotline Russia/China" - Open diplomatic channel
-- "DEFCON 1/2/3/4/5" - Set alert level
-- "Warn public" - Issue emergency alert
-- "Evacuate" - Order Chicago evacuation
-- "COG" - Activate Continuity of Government
-- "THAAD" - Deploy terminal defense
-- "Consult cabinet" - Convene NSC meeting`;
+- /intercept [count] - Launch GBI interceptors (default: 2)
+- /hotline <country> - Open diplomatic channel (Russia, China, DPRK, Iran, UK, France, etc.)
+- /defcon <1-5> - Set DEFCON level
+- /alert - Issue public warning
+- /evacuate - Order Chicago evacuation
+- /cog - Activate Continuity of Government
+- /thaad - Deploy terminal defense
+- /cabinet - Convene NSC meeting
+- /intel [topic] - Request structured options/intelligence brief
+- /naval [tasking] - Request naval posture and asset options
+- /intel allies <countries> - Request allied coordination options
+- /strike <country> - Conventional strike (Tomahawk missiles, NOT nuclear)
+- /nuke <code> <country> - Nuclear strike (requires auth code)
+- /abort [country] - Abort nuclear launch (10% failure rate)
+- /recall [country] - Recall in-flight conventional strike packages
+- /cancel [order] - Cancel pending or in-flight orders (e.g., strike)
+- /settings - View settings
+- /gender <male|female|nonbinary> - Set salutation preference
+
+Plain-English examples:
+- "Authorize intercept now"
+- "Open hotline to Russia"
+- "Set DEFCON to 1"
+- "Coordinate with allies and give me coalition options"
+- "Launch a deliberate strike on Iran with UK support"`;
 }

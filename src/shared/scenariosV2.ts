@@ -1,4 +1,4 @@
-import { ScenarioDefinition, ScenarioId } from '../../shared/types/game';
+import { ScenarioDefinition, ScenarioId } from './types/game';
 
 /**
  * V2 Scenario Definitions
@@ -25,6 +25,7 @@ DSP satellites tracking fractional orbital trajectory. Projected impact: Chicago
 Launch origin uncertain. Submarine-based launch detected northwest Pacific region. Multiple nations maintain SLBM capability in that sector.
 
 All strategic forces on heightened alert. Presidential authorization required for defensive and retaliatory measures.`,
+    preamble: 'Recent intel: DPRK submarine exercises northwest Pacific. Russian Pacific Fleet on patrol. Chinese SLBM tests reported last month. Multiple nations demonstrating undersea launch capabilities in contested waters.',
     threatLevel: 'CRITICAL',
     alertType: 'MISSILE_ALERT',
 
@@ -64,11 +65,32 @@ All strategic forces on heightened alert. Presidential authorization required fo
     ],
 
     events: [
-      { atTMinus: 840, description: 'DPRK communications go completely dark', triggerAdvisorComment: 'walker' },
+      {
+        atTMinus: 840,
+        description: 'DPRK communications go completely dark',
+        triggerAdvisorComment: 'walker',
+        stateEffects: [
+          { type: 'SET_COMMS_STATUS', country: 'DPRK', commsStatus: 'dark' },
+          { type: 'SET_HOTLINE_STATUS', country: 'DPRK', hotlineStatus: 'closed' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'DPRK', delta: 0.12 },
+        ],
+      },
       {
         atTMinus: 480,
         description: 'China contacts via hotline - may offer to handle situation',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [
+          { type: 'SET_HOTLINE_STATUS', country: 'China', hotlineStatus: 'available' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'China', delta: -0.06 },
+        ],
+        agentActions: [
+          {
+            advisor: 'baerington',
+            orderType: 'REQUEST_INTEL',
+            payload: { topic: 'allies', query: 'china hotline coordination opportunity' },
+            rationale: 'Diplomatic opening should immediately produce coalition options.',
+          },
+        ],
       },
     ],
   },
@@ -91,6 +113,7 @@ Trajectory analysis indicates terminal phase impact: Chicago metropolitan area. 
 Launch origin: Northern hemisphere. Multiple nuclear-capable nations in detection sector.
 
 DEFCON status elevated. National Command Authority activated. All nuclear release procedures on standby.`,
+    preamble: 'Context: Russian military hardliners criticizing Kremlin restraint. Unconfirmed reports of internal power struggles. DPRK conducting launch drills. China increasing strategic patrols. Regional tensions elevated.',
     threatLevel: 'CRITICAL',
     alertType: 'MISSILE_ALERT',
 
@@ -134,11 +157,35 @@ DEFCON status elevated. National Command Authority activated. All nuclear releas
         atTMinus: 1020,
         description: 'Russia immediately opens hotline - urgent denial of involvement',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [
+          { type: 'SET_HOTLINE_STATUS', country: 'Russia', hotlineStatus: 'available' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'Russia', delta: 0.08 },
+        ],
+        agentActions: [
+          {
+            advisor: 'baerington',
+            orderType: 'OPEN_HOTLINE',
+            payload: { nation: 'Russia' },
+            rationale: 'Russian emergency denial should trigger immediate deconfliction contact.',
+          },
+        ],
       },
       {
         atTMinus: 420,
         description: 'Russia escalates to high nuclear alert in response to US posture',
         triggerAdvisorComment: 'walker',
+        stateEffects: [
+          { type: 'SET_NUCLEAR_ALERT_LEVEL', country: 'Russia', nuclearAlertLevel: 'HIGH' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'Russia', delta: 0.2 },
+        ],
+        agentActions: [
+          {
+            advisor: 'secdef',
+            orderType: 'AUTHORIZE_CONTINUITY',
+            payload: {},
+            rationale: 'Escalatory Russian posture requires continuity hardening.',
+          },
+        ],
       },
     ],
   },
@@ -161,6 +208,7 @@ Profile inconsistent with standard ballistic missile launch. Vehicle demonstrati
 Current trajectory projection: Chicago area. Nature of payload unknown. May be test article or active warhead.
 
 Intel assets working to identify launch platform and intent. Strategic response options being prepared.`,
+    preamble: 'Background: China unveiling new hypersonic vehicle class. Russia demonstrating Avangard glide capabilities. Multiple nations racing for atmospheric maneuverability technology. Test windows announced Pacific theater.',
     threatLevel: 'SEVERE',
     alertType: 'RADAR_ANOMALY',
 
@@ -204,11 +252,32 @@ Intel assets working to identify launch platform and intent. Strategic response 
         atTMinus: 1080,
         description: 'China contacts immediately - insists this is test article',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [
+          { type: 'SET_HOTLINE_STATUS', country: 'China', hotlineStatus: 'available' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'China', delta: -0.05 },
+        ],
+        agentActions: [
+          {
+            advisor: 'baerington',
+            orderType: 'OPEN_HOTLINE',
+            payload: { nation: 'China' },
+            rationale: 'Immediate Chinese outreach should open a direct verification channel.',
+          },
+        ],
       },
       {
         atTMinus: 360,
         description: 'Russia contacts - warns against striking China',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [{ type: 'ADJUST_HAIR_TRIGGER', country: 'Russia', delta: 0.08 }],
+        agentActions: [
+          {
+            advisor: 'cjcs',
+            orderType: 'REQUEST_INTEL',
+            payload: { topic: 'strike', query: 'deliberate vs hipshot options under russia warning' },
+            rationale: 'Military planning options should update when major-power warning arrives.',
+          },
+        ],
       },
     ],
   },
@@ -231,6 +300,7 @@ Unconventional flight profile suggests maximum altitude launch for extended rang
 Launch platform and warhead status unknown. No prior strategic warning from regional intelligence assets.
 
 Nuclear authentication procedures activated. Recommend immediate defensive posture escalation.`,
+    preamble: 'Situation: Iranian Supreme Leader warning of "unprecedented retaliation" for recent strikes. Regional proxies activated. DPRK expressing solidarity. Russia and China cautioning restraint on all sides.',
     threatLevel: 'CRITICAL',
     alertType: 'MISSILE_ALERT',
 
@@ -274,11 +344,35 @@ Nuclear authentication procedures activated. Recommend immediate defensive postu
         atTMinus: 780,
         description: 'Iranian state media broadcast - taunting message',
         triggerAdvisorComment: 'walker',
+        stateEffects: [
+          { type: 'ADJUST_DOMESTIC_PANIC', delta: 0.08 },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'Iran', delta: 0.1 },
+        ],
+        agentActions: [
+          {
+            advisor: 'secdef',
+            orderType: 'CONSULT_CABINET',
+            payload: {},
+            rationale: 'Openly escalatory media messaging should trigger immediate cabinet synchronization.',
+          },
+        ],
       },
       {
         atTMinus: 480,
         description: 'Russia and China both warn against Iranian retaliation',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [
+          { type: 'SET_HOTLINE_STATUS', country: 'Russia', hotlineStatus: 'available' },
+          { type: 'SET_HOTLINE_STATUS', country: 'China', hotlineStatus: 'available' },
+        ],
+        agentActions: [
+          {
+            advisor: 'baerington',
+            orderType: 'REQUEST_INTEL',
+            payload: { topic: 'allies', query: 'russia china warning coalition management' },
+            rationale: 'Aligned warnings from multiple powers should force immediate alliance planning.',
+          },
+        ],
       },
     ],
   },
@@ -301,6 +395,7 @@ Track characteristics suggest ICBM-class vehicle on Chicago trajectory. Attempti
 Sensor technicians investigating potential system anomaly. No visual confirmation of launch event from allied intelligence networks.
 
 Recommend elevated alert posture pending sensor correlation. National Command Authority standing by.`,
+    preamble: 'Alert: Unknown actors probing NORAD early warning architecture. Cyber Command tracking sophisticated intrusion attempts. Multiple nations developing electronic warfare capabilities targeting satellite networks.',
     threatLevel: 'ELEVATED',
     alertType: 'RADAR_ANOMALY',
 
@@ -344,11 +439,27 @@ Recommend elevated alert posture pending sensor correlation. National Command Au
         atTMinus: 720,
         description: 'Cyber Command detects anomalies in NORAD feeds',
         triggerAdvisorComment: 'walker',
+        stateEffects: [
+          { type: 'SET_ATTRIBUTION_CONFIDENCE', values: { Unknown: 0.5, Russia: 0.25, China: 0.2, DPRK: 0.05 } },
+        ],
+        agentActions: [
+          {
+            advisor: 'park',
+            orderType: 'REQUEST_INTEL',
+            payload: { topic: 'general', query: 'sensor spoof diagnostics and confidence update' },
+            rationale: 'Detected feed anomalies should trigger immediate intelligence options update.',
+          },
+        ],
       },
       {
         atTMinus: 240,
         description: 'All foreign states confused - none claiming or denying',
         triggerAdvisorComment: 'baerington',
+        stateEffects: [
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'Russia', delta: -0.06 },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'China', delta: -0.06 },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'DPRK', delta: -0.04 },
+        ],
       },
     ],
   },
@@ -371,6 +482,7 @@ Projected impact: Chicago area. Track characteristics showing internal data inco
 System technicians investigating potential sensor malfunction or cyber intrusion. Some data signatures match US test launch profiles.
 
 Foreign strategic forces showing signs of rapid alert escalation. Recommend immediate threat assessment and system validation.`,
+    preamble: 'Note: Aging ICBM silos undergoing modernization. Recent GAO report cited maintenance concerns. Minuteman III systems approaching end of service life. STRATCOM conducting routine readiness verification exercises.',
     threatLevel: 'UNKNOWN',
     alertType: 'INTELLIGENCE_WARNING',
 
@@ -414,11 +526,34 @@ Foreign strategic forces showing signs of rapid alert escalation. Recommend imme
         atTMinus: 540,
         description: 'STRATCOM reports potential unauthorized launch from US facility',
         triggerAdvisorComment: 'walker',
+        stateEffects: [{ type: 'SET_ATTRIBUTION_CONFIDENCE', values: { USA: 0.6, Russia: 0.2, China: 0.1, DPRK: 0.1 } }],
+        agentActions: [
+          {
+            advisor: 'dni',
+            orderType: 'REQUEST_INTEL',
+            payload: { topic: 'general', query: 'unauthorized launch verification package' },
+            rationale: 'Possible internal launch anomaly requires immediate cross-agency verification.',
+          },
+        ],
       },
       {
         atTMinus: 180,
         description: 'Russia and China escalating to launch-ready - they think we started first strike',
         triggerAdvisorComment: 'brady',
+        stateEffects: [
+          { type: 'SET_NUCLEAR_ALERT_LEVEL', country: 'Russia', nuclearAlertLevel: 'HIGH' },
+          { type: 'SET_NUCLEAR_ALERT_LEVEL', country: 'China', nuclearAlertLevel: 'HIGH' },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'Russia', delta: 0.25 },
+          { type: 'ADJUST_HAIR_TRIGGER', country: 'China', delta: 0.25 },
+        ],
+        agentActions: [
+          {
+            advisor: 'secdef',
+            orderType: 'AUTHORIZE_CONTINUITY',
+            payload: {},
+            rationale: 'Launch-ready adversary posture demands immediate continuity activation.',
+          },
+        ],
       },
     ],
   },

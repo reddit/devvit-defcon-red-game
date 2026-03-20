@@ -29,6 +29,7 @@ export const App = () => {
   const [expectedResponseCount, setExpectedResponseCount] = useState<number>(0);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [pendingChatInput, setPendingChatInput] = useState<string>('');
+  const chatAbortControllerRef = useRef<AbortController | null>(null);
   const [isMobile, setIsMobile] = useState<boolean>(window.innerWidth < 768); // md breakpoint
 
   // Client-side countdown timer that ticks independently
@@ -254,6 +255,15 @@ export const App = () => {
 
     console.log('Sending chat message:', { sessionId, question });
 
+    // Abort any pending chat request - this cancels in-flight requests
+    if (chatAbortControllerRef.current) {
+      console.log('[CHAT] Aborting previous request');
+      chatAbortControllerRef.current.abort();
+    }
+
+    // Create new abort controller for this request
+    chatAbortControllerRef.current = new AbortController();
+
     // Cancel any ongoing conversation - reset tracking state
     if (isTyping || expectedResponseCount > 0) {
       console.log('[TYPING] Interrupting previous conversation');
@@ -291,6 +301,7 @@ export const App = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId, advisor: 'walker', question }),
+        signal: chatAbortControllerRef.current.signal, // Pass abort signal
       });
 
       console.log('Chat response status:', response.status);
@@ -328,7 +339,14 @@ export const App = () => {
           };
         });
       }
-    } catch (err) {
+    } catch (err: unknown) {
+      // Check if this was an intentional abort (user sent new message)
+      if (err instanceof Error && err.name === 'AbortError') {
+        console.log('[CHAT] Request aborted - user sent new message');
+        // Don't show error, don't remove optimistic message (new message will handle it)
+        return;
+      }
+
       console.error('Chat error:', err);
       setError('Failed to send message');
 
@@ -423,6 +441,26 @@ export const App = () => {
     } catch (err) {
       console.error('Error completing cinematic:', err);
       setError('Failed to complete cinematic');
+    }
+  };
+
+  // Handle skipping from terminal mode to cinematic sequence
+  const handleSkipToCinematic = async () => {
+    if (!sessionId) return;
+
+    try {
+      // Call backend to transition to cinematic sequence
+      await fetch('/api/game/skip-to-cinematic', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      });
+
+      // State will be updated by polling - cinematic will show automatically
+      console.log('[TERMINAL] Skipping to cinematic sequence');
+    } catch (err) {
+      console.error('Error skipping to cinematic:', err);
+      setError('Failed to end simulation');
     }
   };
 
@@ -552,13 +590,34 @@ export const App = () => {
 
                 {/* Tracking status */}
                 <div className="flex-1 text-right">
-                  <div className="text-xs font-mono font-bold text-red-500">
-                    {gameState.threatTracks[0].interceptStatus === 'none' && 'INBOUND'}
-                    {gameState.threatTracks[0].interceptStatus === 'pending' && 'READY'}
-                    {gameState.threatTracks[0].interceptStatus === 'launched' && 'INTERCEPT'}
-                    {gameState.threatTracks[0].interceptStatus === 'success' && 'NEUTRALIZED'}
-                    {gameState.threatTracks[0].interceptStatus === 'failure' && 'FAILED'}
-                  </div>
+                  {gameState.threatTracks[0].interceptStatus === 'launched' ? (
+                    // Show intercept countdown in green
+                    (() => {
+                      const activeIntercepts = gameState.missiles?.filter(
+                        m => m.type === 'intercept' && m.status === 'inFlight'
+                      ) || [];
+                      const earliestInterceptTime = activeIntercepts.length > 0
+                        ? Math.min(...activeIntercepts.map(m => m.timeToImpact))
+                        : null;
+                      if (earliestInterceptTime !== null) {
+                        const mins = Math.floor(earliestInterceptTime / 60);
+                        const secs = Math.floor(earliestInterceptTime % 60);
+                        return (
+                          <div className="text-xs font-mono font-bold text-green-400">
+                            INTERCEPT T-{mins}:{String(secs).padStart(2, '0')}
+                          </div>
+                        );
+                      }
+                      return <div className="text-xs font-mono font-bold text-green-400">INTERCEPT</div>;
+                    })()
+                  ) : (
+                    <div className="text-xs font-mono font-bold text-red-500">
+                      {gameState.threatTracks[0].interceptStatus === 'none' && 'INBOUND'}
+                      {gameState.threatTracks[0].interceptStatus === 'pending' && 'READY'}
+                      {gameState.threatTracks[0].interceptStatus === 'success' && 'NEUTRALIZED'}
+                      {gameState.threatTracks[0].interceptStatus === 'failure' && 'FAILED'}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -642,7 +701,6 @@ export const App = () => {
           <div className="absolute top-0 left-0 right-0 bg-red-600 text-white py-2 md:py-3 px-4 md:px-6 shadow-2xl pointer-events-auto">
             <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
               <div className="flex items-center gap-2 md:gap-3">
-                <span className="text-xl md:text-2xl">⏱️</span>
                 <div>
                   <div className="text-sm md:text-xl font-bold font-mono">TERMINAL PERIOD</div>
                   <div className="text-xs opacity-90 hidden md:block">Final orders may be issued</div>
@@ -655,7 +713,7 @@ export const App = () => {
                 <div className="text-xs opacity-75 hidden md:block">TIME REMAINING</div>
               </div>
               <button
-                onClick={handleCinematicComplete}
+                onClick={handleSkipToCinematic}
                 className="px-3 md:px-4 py-1.5 md:py-2 bg-white hover:bg-gray-100 text-red-600 font-bold rounded text-xs md:text-sm transition-colors"
               >
                 End
@@ -689,14 +747,15 @@ export const App = () => {
         </div>
       )}
 
-      {/* Debug panel (toggle with backtick key) */}
-      {showDebug && sessionId && gameState && userDisplayName?.toLowerCase() === 'flyinglaserturtle' && (
+      {/* Commands panel (toggle with backtick key) - available to all users */}
+      {showDebug && sessionId && gameState && (
         <DebugPanel
           sessionId={sessionId}
           launchCode={gameState.nuclearAuth.launchCode}
           username={username}
           scenarioId={gameState.scenario?.id}
           scenarioName={gameState.scenario?.name}
+          isAdmin={userDisplayName?.toLowerCase() === 'flyinglaserturtle'}
           onClose={() => setShowDebug(false)}
           onPrepopulateChat={(text) => {
             setPendingChatInput(text);

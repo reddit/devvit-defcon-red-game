@@ -11,6 +11,52 @@ const ALL_SCENARIOS: ScenarioId[] = [
   'us_accident',
 ];
 
+// Clickbait questions for each scenario (don't reveal actual scenario)
+const SCENARIO_CLICKBAIT: Record<ScenarioId, string[]> = {
+  'rogue_dprk_slbm': [
+    'Can you stop it?',
+    'What would you do?',
+    'Will you launch?',
+  ],
+  'russian_false_flag': [
+    'Who fired first?',
+    'Trust the intel?',
+    'Friend or foe?',
+  ],
+  'pla_tech_demo': [
+    'Too fast to stop?',
+    'New threat detected',
+    'Can you react in time?',
+  ],
+  'iranian_proxy': [
+    'Unknown origin',
+    'Who is responsible?',
+    'Retaliate or wait?',
+  ],
+  'cyber_spoof': [
+    'Is it real?',
+    'Trust your sensors?',
+    'Glitch or attack?',
+  ],
+  'us_accident': [
+    'Friendly fire?',
+    'Abort or engage?',
+    'Internal crisis',
+  ],
+};
+
+/**
+ * Generate a post title with date and clickbait hook
+ * Format: "YYYY-MM-DD | Nuke inbound - [Clickbait Question]"
+ */
+function generatePostTitle(scenarioId: ScenarioId): string {
+  const today = new Date();
+  const dateStr = today.toISOString().split('T')[0]; // YYYY-MM-DD
+  const questions = SCENARIO_CLICKBAIT[scenarioId] || ['What would you do?'];
+  const question = questions[Math.floor(Math.random() * questions.length)];
+  return `${dateStr} | Nuke inbound - ${question}`;
+}
+
 export interface CreatePostOptions {
   scenarioId?: ScenarioId;
   configuredTime?: number; // in minutes
@@ -26,7 +72,7 @@ export const createPost = async (options?: CreatePostOptions) => {
   // Select random scenario if not specified
   const scenarioId = options?.scenarioId || ALL_SCENARIOS[Math.floor(Math.random() * ALL_SCENARIOS.length)];
   const configuredTime = options?.configuredTime || 31; // Default 31 minutes (realistic ICBM flight time)
-  const title = options?.title || 'DEFCON RED - Nuclear Crisis Simulation';
+  const title = options?.title || generatePostTitle(scenarioId);
 
   return await reddit.submitCustomPost({
     entry: 'default', // Use scenario briefing as initial entrypoint

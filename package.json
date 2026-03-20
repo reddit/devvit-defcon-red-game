@@ -21,6 +21,9 @@
     "login": "devvit login",
     "launch": "npm run build && npm run deploy && devvit publish",
     "prettier": "prettier-package-json --write ./package.json && prettier --write .",
+    "test:harness": "vitest run --config vitest.config.ts",
+    "test:harness:watch": "vitest --config vitest.config.ts",
+    "validate:harness": "npm run test:harness",
     "type-check": "tsc --build"
   },
   "dependencies": {

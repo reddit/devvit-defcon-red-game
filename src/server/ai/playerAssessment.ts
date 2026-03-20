@@ -65,6 +65,7 @@ export async function generatePlayerAssessment(
   stats: PlayerStats
 ): Promise<{ leadershipStyle: string; assessment: string }> {
   if (!apiKey) {
+    console.log('[ASSESSMENT] No API key provided, using fallback');
     return getFallbackAssessment(state, stats);
   }
 
@@ -100,26 +101,35 @@ Assessment examples:
 Remember: Start line 1 with "STYLE:" and line 2 with "ASSESSMENT:". Keep assessment to 1-2 sentences MAX. Be snarky but concise. No emojis.`;
 
   try {
-    const response = await fetchFn(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
+    console.log('[ASSESSMENT] Calling Gemini API for player assessment...');
+
+    // Use the same URL pattern as other Gemini calls (API key in URL)
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+    const response = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.9,
+          maxOutputTokens: 150,
         },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.9,
-            maxOutputTokens: 150,
-          },
-        }),
-      }
-    );
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('[ASSESSMENT] API error:', response.status, errorText);
+      return getFallbackAssessment(state, stats);
+    }
 
     const data = await response.json();
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+
+    console.log('[ASSESSMENT] Raw response:', text?.slice(0, 200));
 
     if (text) {
       // Parse the response format: "STYLE: ...\nASSESSMENT: ..."
@@ -127,6 +137,7 @@ Remember: Start line 1 with "STYLE:" and line 2 with "ASSESSMENT:". Keep assessm
       const assessmentMatch = text.match(/ASSESSMENT:\s*(.+)/is);
 
       if (styleMatch && assessmentMatch) {
+        console.log('[ASSESSMENT] Successfully parsed AI response');
         return {
           leadershipStyle: styleMatch[1].trim(),
           assessment: assessmentMatch[1].trim(),
@@ -134,14 +145,14 @@ Remember: Start line 1 with "STYLE:" and line 2 with "ASSESSMENT:". Keep assessm
       }
 
       // Fallback: if format is wrong, use the whole text as assessment
-      console.warn('[ASSESSMENT] Response not in expected format');
+      console.warn('[ASSESSMENT] Response not in expected format, using raw text');
       return {
         leadershipStyle: 'Unpredictable Leader',
-        assessment: text,
+        assessment: text.slice(0, 200), // Limit length
       };
     }
 
-    console.error('[ASSESSMENT] No assessment in response');
+    console.error('[ASSESSMENT] No text in response, candidates:', JSON.stringify(data.candidates));
     return getFallbackAssessment(state, stats);
   } catch (error) {
     console.error('[ASSESSMENT] Error generating assessment:', error);

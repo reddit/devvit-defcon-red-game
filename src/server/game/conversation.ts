@@ -87,6 +87,42 @@ export function extractTopics(message: string): string[] {
     topics.push('diplomacy');
   }
 
+  // Allied coordination
+  if (/\b(allies|coalition|nato|uk|france)\b/.test(lowerMessage)) {
+    topics.push('ally_coordination');
+  }
+
+  // Naval posture
+  if (
+    lowerMessage.includes('naval') ||
+    lowerMessage.includes('fleet') ||
+    lowerMessage.includes('carrier') ||
+    lowerMessage.includes('destroyer') ||
+    lowerMessage.includes('submarine')
+  ) {
+    topics.push('naval_posture');
+  }
+
+  // Strike planning depth
+  if (
+    lowerMessage.includes('hipshot') ||
+    lowerMessage.includes('deliberate') ||
+    lowerMessage.includes('package') ||
+    lowerMessage.includes('course of action') ||
+    lowerMessage.includes('coa')
+  ) {
+    topics.push('strike_planning');
+  }
+
+  // Contingency planning
+  if (
+    lowerMessage.includes('contingenc') ||
+    lowerMessage.includes('fallback') ||
+    lowerMessage.includes('if this fails')
+  ) {
+    topics.push('contingencies');
+  }
+
   // Continuity of government
   if (
     lowerMessage.includes('continuity') ||

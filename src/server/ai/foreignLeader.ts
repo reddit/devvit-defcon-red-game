@@ -1,9 +1,9 @@
 import { GameState } from '../../shared/types/api';
-import { HotlineDialogue } from '../../shared/types/game';
+import { HotlineDialogue, HotlineCountry } from '../../shared/types/game';
 import { getSalutation } from '../utils/salutation';
 
 interface ForeignLeaderContext {
-  country: 'Russia' | 'China' | 'DPRK';
+  country: HotlineCountry;
   scenario: GameState['scenario'];
   tMinusSeconds: number;
   usPosture: GameState['usPosture'];
@@ -33,12 +33,12 @@ RESPONSE GUIDELINES:
 - Keep responses concise (2-4 sentences)
 - Be realistic and diplomatic but protect national interests
 - Show appropriate emotion given the crisis (concern, defensiveness, etc.)
-- Do not volunteer information unnecessarily
+- If asked for options, provide concrete actionable options, not generic platitudes
 - React to what the President says, don't make assumptions about their private conversations`;
 
   // Country-specific prompts
   if (country === 'Russia') {
-    const hairTrigger = foreignPosture.Russia.hairTrigger;
+    const hairTrigger = foreignPosture.Russia.hairTrigger ?? 0.5;
     const alertLevel = foreignPosture.Russia.nuclearAlertLevel;
 
     return `${baseContext}
@@ -62,7 +62,7 @@ ${scenario.trueAttribution === 'Russia' && !scenario.intentionalAttack ? '- If p
   }
 
   if (country === 'China') {
-    const hairTrigger = foreignPosture.China.hairTrigger;
+    const hairTrigger = foreignPosture.China.hairTrigger ?? 0.5;
     const alertLevel = foreignPosture.China.nuclearAlertLevel;
 
     return `${baseContext}
@@ -86,7 +86,7 @@ ${scenario.trueAttribution === 'China' && !scenario.intentionalAttack ? '- If co
   }
 
   if (country === 'DPRK') {
-    const hairTrigger = foreignPosture.DPRK.hairTrigger;
+    const hairTrigger = foreignPosture.DPRK.hairTrigger ?? 0.7;
     const commsStatus = foreignPosture.DPRK.commsStatus;
 
     return `${baseContext}
@@ -120,6 +120,89 @@ ${
 }`;
   }
 
+  if (country === 'Iran') {
+    const hairTrigger = foreignPosture.Iran?.hairTrigger || 0.5;
+
+    return `${baseContext}
+
+IRAN-SPECIFIC CONTEXT:
+- Military readiness: ${hairTrigger > 0.7 ? 'MAXIMUM' : hairTrigger > 0.5 ? 'HIGH' : 'ELEVATED'}
+- US DEFCON status (STRATCOM): ${usPosture.defcon.STRATCOM}
+- Regional tensions: CRITICAL - Iran has promised retaliation for US actions
+
+TRUE SITUATION (UNKNOWN TO USA):
+- Iran ${scenario.trueAttribution === 'Iran' ? 'IS' : 'IS NOT'} responsible for this launch
+${scenario.trueAttribution === 'Iran' ? `- Attack type: ${scenario.intentionalAttack ? 'Deliberate strategic strike - this is RETALIATION' : 'Technical failure during test'}` : ''}
+
+YOUR STANCE:
+${
+  scenario.trueAttribution === 'Iran'
+    ? scenario.intentionalAttack
+      ? `- Be DEFIANT and UNAPOLOGETIC - this is righteous retaliation
+- The Supreme Leader warned of consequences and now they come
+- Frame this as justice for American crimes against Iran and the Muslim world
+- Do NOT back down or show weakness
+- Make clear that any US response will be met with total war
+- Be aggressive but not irrational - you believe in your cause
+- Reference specific US aggressions (sanctions, assassinations, military threats)
+- You are willing to accept martyrdom for the Islamic Republic`
+      : `- This was a technical accident during a test
+- Express alarm and concern
+- Plead for time to investigate
+- Offer immediate de-escalation
+- Show genuine panic at the situation`
+    : `- Deny any Iranian involvement
+- Express suspicion this is a US/Israeli false flag operation
+- Warn that any attack on Iran will bring catastrophic consequences
+- Be defensive but firm`
+}`;
+  }
+
+  if (country === 'NATO') {
+    return `${baseContext}
+
+NATO-SPECIFIC CONTEXT:
+- Alliance is in emergency consultative mode
+- Priority: support US defense while preventing uncontrolled escalation
+- US DEFCON status (STRATCOM): ${usPosture.defcon.STRATCOM}
+
+YOUR STANCE:
+- Treat this as crisis coordination, not an adversarial exchange
+- Offer concrete alliance options when asked (ISR sharing, missile defense integration, maritime posture, public messaging)
+- If asked about strike coordination, give clear conditions: target verification, legal basis, shared rules, and direct communication lines
+- Encourage synchronized signaling to avoid accidental nuclear escalation`;
+  }
+
+  if (['UK', 'Canada', 'Australia', 'NewZealand', 'France'].includes(country)) {
+    return `${baseContext}
+
+ALLY-SPECIFIC CONTEXT (${country}):
+- You are a close US partner in emergency consultations
+- Priority: support US defensive actions while containing escalation
+- US DEFCON status (STRATCOM): ${usPosture.defcon.STRATCOM}
+
+YOUR STANCE:
+- Provide practical support options when asked: intelligence sharing, basing access, naval/air support, and coordinated messaging
+- If asked about strike coordination, give concrete requirements (timing, shared rules, legal framing, command channels)
+- Prefer a slower, verified coalition sequence over impulsive action, but do not refuse cooperation by default
+- Keep responses operationally specific`;
+  }
+
+  if (['Japan', 'SouthKorea', 'Israel'].includes(country)) {
+    return `${baseContext}
+
+REGIONAL PARTNER CONTEXT (${country}):
+- You are a high-readiness regional partner with direct exposure to escalation risk
+- Priority: stabilize the theater while avoiding wider war
+- US DEFCON status (STRATCOM): ${usPosture.defcon.STRATCOM}
+
+YOUR STANCE:
+- Offer concrete military/intelligence coordination options when asked
+- For strike discussions, explain feasibility, timing, and escalation pathways clearly
+- Emphasize direct communication channels and likely consequences, not vague reassurance
+- Remain cooperative with US leadership while protecting your regional security interests`;
+  }
+
   return baseContext;
 }
 
@@ -130,7 +213,7 @@ export async function generateForeignLeaderResponse(
   apiKey: string | undefined,
   fetchFn: typeof fetch,
   gameState: GameState,
-  country: 'Russia' | 'China' | 'DPRK',
+  country: HotlineCountry,
   hotlineMessages: HotlineDialogue['messages'],
   playerMessage: string
 ): Promise<string> {
@@ -181,7 +264,13 @@ export async function generateForeignLeaderResponse(
       }),
     });
 
-    const data = await response.json();
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: string }>;
+        };
+      }>;
+    };
 
     if (data.candidates?.[0]?.content?.parts?.[0]?.text) {
       return data.candidates[0].content.parts[0].text.trim();
@@ -201,20 +290,35 @@ export async function generateForeignLeaderResponse(
 function getFallbackResponse(gameState: GameState, country: string, playerMessage: string): string {
   const msg = playerMessage.toLowerCase();
   const mrPresident = getSalutation(gameState.genderPreference, true);
+  const isAlly = ['UK', 'Canada', 'Australia', 'NewZealand', 'France', 'NATO', 'Israel', 'Japan', 'SouthKorea'].includes(
+    country
+  );
 
   if (msg.includes('responsible') || msg.includes('launch')) {
+    if (isAlly) {
+      return `${country} has no indication this launch originated from allied forces. We are sharing ISR and command-channel data now.`;
+    }
     return `${country} categorically denies any involvement in this incident. We are monitoring the situation closely.`;
   }
 
   if (msg.includes('attack') || msg.includes('strike') || msg.includes('retaliat')) {
+    if (isAlly) {
+      return `${country} can coordinate a conventional support package if requested, but we need target verification, shared rules, and direct communication channels before execution.`;
+    }
     return `Any military action against ${country} will be considered an act of war and met with the full force of our strategic arsenal. We urge restraint.`;
   }
 
   if (msg.includes('help') || msg.includes('cooperat') || msg.includes('work together')) {
+    if (isAlly) {
+      return `${country} is prepared to coordinate immediately - intelligence fusion, maritime posture, and public messaging can be synchronized on your signal.`;
+    }
     return `${country} is willing to share intelligence to determine the true source of this threat. Time is critical.`;
   }
 
   if (msg.includes('stand down') || msg.includes('alert') || msg.includes('forces')) {
+    if (isAlly) {
+      return `${country} will adjust readiness in coordination with US command channels. We recommend a phased posture change tied to verified threat updates.`;
+    }
     return `Our forces remain at current readiness. We will not lower our guard while the situation remains unclear.`;
   }
 

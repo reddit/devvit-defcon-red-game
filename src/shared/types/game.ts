@@ -22,6 +22,7 @@ export type OrderType =
   | 'WARN_PUBLIC'
   | 'OPEN_HOTLINE'
   | 'LAUNCH_RETALIATION'
+  | 'ABORT_LAUNCH'
   | 'EVACUATE_CITY'
   | 'AUTHORIZE_CONTINUITY'
   | 'RECALL_BOMBERS'
@@ -72,6 +73,7 @@ export interface ScenarioDefinition {
   // Scenario Briefing (shown before game starts)
   briefingTitle: string; // e.g., "NUCLEAR ALERT - INBOUND TRACK DETECTED"
   briefingText: string; // Multi-paragraph situation description
+  preamble?: string; // Tweet-length (≤280 chars) context of recent events
   threatLevel: 'CRITICAL' | 'SEVERE' | 'ELEVATED' | 'UNKNOWN'; // Visual indicator
   alertType: 'MISSILE_ALERT' | 'RADAR_ANOMALY' | 'INTELLIGENCE_WARNING'; // Category
 
@@ -100,8 +102,51 @@ export interface ScenarioDefinition {
     atTMinus: number;
     description: string;
     triggerAdvisorComment?: AdvisorId;
+    stateEffects?: ScenarioEventStateEffect[];
+    agentActions?: ScenarioAgentAction[];
   }>;
 }
+
+export type ScenarioEventStateEffect =
+  | {
+      type: 'SET_COMMS_STATUS';
+      country: HotlineCountry;
+      commsStatus: string;
+    }
+  | {
+      type: 'SET_HOTLINE_STATUS';
+      country: HotlineCountry;
+      hotlineStatus: CountryPosture['hotlineStatus'];
+    }
+  | {
+      type: 'SET_NUCLEAR_ALERT_LEVEL';
+      country: HotlineCountry;
+      nuclearAlertLevel: string;
+    }
+  | {
+      type: 'ADJUST_HAIR_TRIGGER';
+      country: HotlineCountry;
+      delta: number;
+    }
+  | {
+      type: 'ADJUST_DOMESTIC_PANIC';
+      delta: number;
+    }
+  | {
+      type: 'SET_PUBLIC_ALERTED';
+      value: boolean;
+    }
+  | {
+      type: 'SET_ATTRIBUTION_CONFIDENCE';
+      values: Record<string, number>;
+    };
+
+export type ScenarioAgentAction = {
+  advisor: AdvisorId;
+  orderType: OrderType;
+  payload: Record<string, unknown>;
+  rationale: string;
+};
 
 // ============================================================================
 // MISSILE TRACKING
@@ -109,7 +154,7 @@ export interface ScenarioDefinition {
 
 export type MissileType = 'threat' | 'intercept' | 'nuclear_strike';
 export type MissileCountry = 'USA' | 'Russia' | 'China' | 'DPRK' | 'Iran' | 'Unknown';
-export type MissileStatus = 'inFlight' | 'intercepted' | 'impacted' | 'failed';
+export type MissileStatus = 'inFlight' | 'intercepted' | 'impacted' | 'failed' | 'aborted';
 
 export interface Missile {
   id: string;
@@ -136,6 +181,19 @@ export interface Missile {
   confidenceLaunchOrigin?: Record<string, number>;
   description?: string;
 }
+
+export type StrikeDamageLevel = 'limited' | 'moderate' | 'severe';
+export type StrikeLeadershipImpact = 'none' | 'likely' | 'confirmed';
+
+export type ConventionalStrikeBda = {
+  commandAndControl: StrikeDamageLevel;
+  airDefense: StrikeDamageLevel;
+  launchInfrastructure: StrikeDamageLevel;
+  leadershipImpact: StrikeLeadershipImpact;
+  leadershipImpactConfidence: number; // 0-1
+  retaliationPressureDelta: number; // Added to target hairTrigger at impact
+  keyEffects: string[]; // Human-readable impact details
+};
 
 // ============================================================================
 // THREAT & POSTURE (LEGACY - will be deprecated)
@@ -184,7 +242,7 @@ export interface USPosture {
   interceptZones: InterceptZone[]; // Active intercept zones for current threat
 }
 
-export type HotlineCountry = 'Russia' | 'China' | 'UK' | 'France' | 'NATO' | 'Israel' | 'Japan' | 'SouthKorea';
+export type HotlineCountry = 'Russia' | 'China' | 'DPRK' | 'Iran' | 'UK' | 'Canada' | 'Australia' | 'NewZealand' | 'France' | 'NATO' | 'Israel' | 'Japan' | 'SouthKorea';
 
 export interface CountryPosture {
   nuclearAlertLevel?: string;
@@ -199,12 +257,13 @@ export interface ForeignPosture {
   // Adversaries
   Russia: CountryPosture;
   China: CountryPosture;
-  DPRK: {
-    commsStatus: string;
-    hairTrigger: number;
-  };
+  DPRK: CountryPosture;
+  Iran: CountryPosture;
   // Allies (for verification and coordination)
   UK: CountryPosture;
+  Canada: CountryPosture;
+  Australia: CountryPosture;
+  NewZealand: CountryPosture;
   France: CountryPosture;
   NATO: CountryPosture;
   Israel: CountryPosture;
@@ -253,11 +312,11 @@ export interface ChatMessage {
   conversationId?: string; // for threading
   replyTo?: string[]; // IDs of messages being replied to
   isHotlineMessage?: boolean; // True if this message is from/to a hotline
-  hotlineCountry?: 'Russia' | 'China' | 'DPRK'; // Which country this hotline message is with
+  hotlineCountry?: HotlineCountry; // Which country this hotline message is with
 }
 
 export interface HotlineDialogue {
-  country: 'Russia' | 'China' | 'DPRK';
+  country: HotlineCountry;
   openedAt: number; // T-minus when opened
   closedAt?: number;
   messages: Array<{
@@ -380,6 +439,7 @@ export interface ConversationContext {
 
 export interface GameState {
   sessionId: string;
+  sessionStartedAt: number; // Unix timestamp when session was created
   clock: Clock;
   scenario: ScenarioDefinition; // Full scenario definition (hidden from client)
   threatTracks: ThreatTrack[];
@@ -419,7 +479,23 @@ export interface GameState {
     status: 'inFlight' | 'success' | 'failure'; // resolution status
     threatTrackId: string; // which threat this is intercepting
   }>;
-  lastCabinetConsult?: number; // T-minus when cabinet was last consulted
+  conventionalStrikes?: Array<{
+    id: string;
+    target: string; // Country targeted
+    launchedAt: number; // timestamp
+    launchedAtTMinus: number; // T-minus when launched
+    timeToImpact?: number; // Seconds until strike effects resolve
+    totalFlightTime?: number; // Initial time-to-impact for progress calculations
+    status?: 'inFlight' | 'impacted' | 'aborted';
+    strikeTempo?: 'hipshot' | 'deliberate';
+    alliedPartners?: string[];
+    navalAssets?: string[];
+    launchedBy?: 'player' | 'agent' | 'scenario';
+    bdaResolvedAtTMinus?: number;
+    bda?: ConventionalStrikeBda;
+  }>;
+  lastCabinetConsult?: number; // Unix timestamp (ms) when cabinet was last consulted
+  deliveredScenarioEvents?: string[]; // Deduplication keys for scenario events
 
   // V4 - Conversation tracking (redundancy reduction)
   conversationContext?: ConversationContext;
@@ -427,6 +503,55 @@ export interface GameState {
   // V5 - Sequential conversation threading
   currentConversationId?: string; // ID of the active conversation thread
   turnCount?: number; // Number of advisor responses in current thread (max 4)
+}
+
+// ============================================================================
+// ANALYTICS
+// ============================================================================
+
+export interface CommandRecord {
+  command: string;           // The raw command string (e.g., "/intercept 2")
+  orderType: OrderType | null; // Parsed order type, null if unrecognized
+  timestamp: number;         // When the command was issued
+  tMinus: number;            // T-minus when command was issued
+  success: boolean;          // Whether the command executed successfully
+}
+
+export interface SessionAnalytics {
+  sessionId: string;
+  startedAt: number;         // Unix timestamp
+  endedAt?: number;          // Unix timestamp when session ended
+  scenarioId: string;
+  scenarioName: string;
+
+  // Session metadata
+  durationSeconds: number;   // Total session duration
+  outcome?: {
+    chicagoOutcome: 'safe' | 'partial' | 'nuclear_detonation';
+    retaliationType: 'none' | 'conventional' | 'nuclear';
+    globalWar: boolean;
+  };
+
+  // Player activity
+  commands: CommandRecord[];
+  totalMessages: number;     // Total chat messages sent
+  hotlineMessages: number;   // Messages sent on hotlines
+
+  // Key decisions (for quick filtering)
+  authorizedIntercept: boolean;
+  authorizedNuclearStrike: boolean;
+  authorizedConventionalStrike: boolean;
+  openedHotline: boolean;
+  evacuatedCity: boolean;
+
+  // Performance metrics
+  leadershipStyle?: string;
+}
+
+export interface DailyAnalytics {
+  date: string;              // YYYY-MM-DD format
+  sessionCount: number;
+  sessionIds: string[];
 }
 
 // ============================================================================

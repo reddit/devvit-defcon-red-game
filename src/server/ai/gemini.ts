@@ -2,7 +2,7 @@
  * Gemini AI client for generating advisor responses
  */
 
-import { GameState, AdvisorId, ChatMessage, Order, OrderType } from '../../shared/types/api';
+import { GameState, AdvisorId, ChatMessage, OrderType } from '../../shared/types/api';
 import {
   canAdvisorSpeak,
   markAdvisorSpoke,
@@ -11,6 +11,7 @@ import {
   getRedundancyGuidance,
   cleanupExpiredInstructions,
 } from '../game/conversation';
+import { getCommandHelp } from '../game/commandParser';
 import {
   routeMessageToAdvisor,
   getParticipatingAdvisors,
@@ -153,7 +154,8 @@ function buildAdvisorPrompt(
 ): string {
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const defcon = state.usPosture.defcon.STRATCOM;
-  const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
+  const operationalSnapshot = buildOperationalSnapshot(state);
+  const commandGuidance = buildCommandGuidance();
 
   // Get attribution data - V2 uses threatTracks, old format uses scenario.publicAttributionGuess
   const attributionData = state.threatTracks[0]?.confidenceLaunchOrigin ||
@@ -169,15 +171,20 @@ function buildAdvisorPrompt(
 Current Situation:
 - Time to impact: ${timeRemaining}
 - DEFCON: ${defcon}
-- Intercept status: ${interceptStatus}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
 - Attribution confidence: ${attributionSummary}
+
+Operational Snapshot:
+${operationalSnapshot}
 
 Your stance: ${advisor.stance}
 
 The President asks: "${question}"
 
-Respond in 1-3 sentences as ${advisor.name}. Be direct, urgent, and stay in character. Address them as "${getSalutation(state.genderPreference, false)}" or "${getSalutation(state.genderPreference, true)}". Do not make up information not in the situation briefing. Focus on your role's perspective.
+Supported executable actions:
+${commandGuidance}
+
+Respond in 1-3 sentences as ${advisor.name}. Be direct, urgent, and stay in character. Address them as "${getSalutation(state.genderPreference, false)}" or "${getSalutation(state.genderPreference, true)}". Do not make up information not in the situation briefing. Focus on your role's perspective and the current state snapshot.
 
 IMPORTANT: Do NOT repeat the time to impact - the President can already see the countdown clock. Only mention time if it's absolutely critical to your specific response.
 
@@ -193,6 +200,7 @@ function buildBriefingPrompt(
 ): string {
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const defcon = state.usPosture.defcon.STRATCOM;
+  const operationalSnapshot = buildOperationalSnapshot(state);
 
   return `You are ${advisor.name}, ${advisor.role}, giving the President an urgent status update during a nuclear crisis.
 
@@ -200,6 +208,9 @@ Current Situation:
 - Time to impact: ${timeRemaining}
 - DEFCON: ${defcon}
 - Your stance: ${advisor.stance}
+
+Operational Snapshot:
+${operationalSnapshot}
 
 Provide a brief (1-2 sentence) urgent update from your role's perspective. Be terse and professional. Address the President as "${getSalutation(state.genderPreference, false)}" or "${getSalutation(state.genderPreference, true)}".
 
@@ -218,21 +229,72 @@ function formatTime(seconds: number): string {
 }
 
 /**
+ * Build a compact, state-accurate operational snapshot for prompts.
+ * This prevents advisors from speaking as if missiles are still in-flight after resolution.
+ */
+function buildOperationalSnapshot(state: GameState): string {
+  const threatMissile = state.missiles?.find((m) => m.type === 'threat');
+  const activeInterceptors = state.missiles?.filter((m) => m.type === 'intercept' && m.status === 'inFlight') || [];
+  const failedInterceptors = state.missiles?.filter((m) => m.type === 'intercept' && m.status === 'failed') || [];
+  const usNuclearInFlight =
+    state.missiles?.filter((m) => m.type === 'nuclear_strike' && m.country === 'USA' && m.status === 'inFlight') || [];
+  const openHotlines = state.activeHotlines?.map((h) => h.country).join(', ') || 'none';
+
+  const threatStatus = threatMissile ? threatMissile.status : 'not_detected';
+  const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
+  const phase = state.clock.phase;
+  const outcomeSummary = state.outcome
+    ? `${state.outcome.chicagoOutcome}, retaliation=${state.outcome.retaliationType}, globalWar=${state.outcome.globalWar ? 'yes' : 'no'}`
+    : 'not resolved';
+
+  return `- Game phase: ${phase}
+- Threat missile status: ${threatStatus}
+- Track intercept status: ${interceptStatus}
+- Active interceptors in flight: ${activeInterceptors.length}
+- Failed interceptors: ${failedInterceptors.length}
+- US nuclear strikes in flight: ${usNuclearInFlight.length}
+- Open hotlines: ${openHotlines}
+- Outcome status: ${outcomeSummary}`;
+}
+
+function buildCommandGuidance(): string {
+  return `${getCommandHelp()}
+
+Execution guidance:
+- You may discuss strategy freely, but only recommend executable actions from the command list above.
+- If recommending an action, include the exact command text players can use.
+- Never invent a command that is not in the supported list.
+- Do not use "/allies". Use "/intel allies <countries>" for ally coordination.`;
+}
+
+/**
  * Fallback responses when Gemini is unavailable
  */
 function getFallbackResponse(state: GameState, advisorId: AdvisorId, _question: string): string {
   const sir = getSalutation(state.genderPreference, false);
   const mrPresident = getSalutation(state.genderPreference, true);
+  const threatMissile = state.missiles?.find((m) => m.type === 'threat');
+  const threatStatus = threatMissile?.status || 'unknown';
+
+  if (threatStatus === 'intercepted') {
+    return `${sir}, the incoming missile was stopped. We should now focus on follow-up risks, hotline talks, and public safety.`;
+  }
+
+  if (threatStatus === 'impacted' || state.clock.phase !== 'preImpact') {
+    return `${mrPresident}, the immediate missile threat is over. We should focus on damage control, continuity of government, and next-step stability decisions.`;
+  }
 
   const responses: Record<AdvisorId, string> = {
-    walker: `${sir}, I'm monitoring all tactical channels. We're tracking the inbound object with maximum precision available.`,
-    baerington: `${mrPresident}, we need more time to verify attribution before any irreversible action. This could be a mistake.`,
-    brady: `${sir}, every second we wait, we lose deterrence capability. We need to show strength or face catastrophic consequences.`,
-    secdef: `${mrPresident}, we need to ensure continuity of government. Constitutional authority must be preserved regardless of the outcome.`,
-    park: `${sir}, I'm analyzing all SIGINT and cyber intelligence for attribution. The digital signatures are still inconclusive.`,
-    counsel: `${mrPresident}, we must operate within the bounds of the War Powers Resolution. Any action requires proper legal justification.`,
-    fema: `${sir}, we need to focus on saving civilian lives. Emergency protocols should be activated immediately for the target area.`,
-    foreign: `${mrPresident}, de-escalation is critical. International miscalculation could turn this into a global catastrophe.`,
+    walker: `${sir}, I am monitoring the incoming track and will flag any change right away.`,
+    baerington: `${mrPresident}, we should verify who launched this before taking any irreversible action.`,
+    brady: `${sir}, our forces are ready. If you want a strong response, we can act quickly.`,
+    secdef: `${mrPresident}, we need continuity plans active so command stays stable no matter what happens.`,
+    cjcs: `${mrPresident}, I can compare a fast strike and a slower strike, including naval support, so you can pick based on risk.`,
+    dni: `${mrPresident}, confidence is still moving. We should keep enough time to verify sources before major action.`,
+    park: `${sir}, cyber and signal evidence is still mixed. I will report as soon as confidence improves.`,
+    counsel: `${mrPresident}, any action should be clearly documented so legal authority is solid.`,
+    fema: `${sir}, we should prioritize civilian safety actions now.`,
+    foreign: `${mrPresident}, clear communication can reduce the chance of accidental escalation.`,
   };
 
   return responses[advisorId] || `Stand by, ${sir.toLowerCase()}.`;
@@ -258,7 +320,9 @@ function getFallbackBriefing(advisorId: AdvisorId, state: GameState): string {
       ? `${sir}, ${timeRemaining} until impact. Nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}.`
       : `${sir}, nuclear posture at DEFCON ${state.usPosture.defcon.STRATCOM}. Standing by for orders.`,
     secdef: `${mrPresident}, continuity of government protocols are standing by and ready to execute.`,
-    park: `${sir}, attribution analysis ongoing. No conclusive digital evidence from SIGINT or cyber intelligence yet.`,
+    cjcs: `${mrPresident}, military options are ready. I can brief fast versus slower strike paths and naval support options.`,
+    dni: `${mrPresident}, confidence is still changing as agencies compare sources.`,
+    park: `${sir}, attribution analysis is ongoing. We do not have conclusive digital evidence yet.`,
     counsel: `${mrPresident}, all actions must remain within constitutional and legal frameworks.`,
     fema: `${sir}, Chicago area population is ${state.domestic.publicAlerted ? 'alerted' : 'unaware'}. Emergency response teams standing by.`,
     foreign: `${mrPresident}, foreign channels ${state.foreignPosture.Russia.hotlineStatus === 'contacted' ? 'are open' : 'remain available'} for de-escalation efforts.`,
@@ -454,6 +518,8 @@ function buildConferenceCallPrompt(
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const defcon = state.usPosture.defcon.STRATCOM;
   const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
+  const operationalSnapshot = buildOperationalSnapshot(state);
+  const commandGuidance = buildCommandGuidance();
 
   const attributionData = state.threatTracks[0]?.confidenceLaunchOrigin || {};
   const attributionSummary = Object.entries(attributionData)
@@ -463,8 +529,8 @@ function buildConferenceCallPrompt(
     .join(', ');
 
   // Build detailed intercept capability information for Brady
-  const interceptBases = state.interceptBases || [];
-  const interceptZones = state.interceptZones || [];
+  const interceptBases = state.usPosture.interceptBases || [];
+  const interceptZones = state.usPosture.interceptZones || [];
   const fortGreely = interceptBases.find(b => b.id === 'fort_greely');
   const greelyZone = interceptZones.find(z => z.baseId === 'fort_greely');
 
@@ -502,16 +568,16 @@ function buildConferenceCallPrompt(
 
   // Map stance codes to detailed personality descriptions
   const stanceDescriptions: Record<string, string> = {
-    facts_only: 'Professional military officer focused on providing accurate tactical information. You support missile defense interception as the logical first response - it protects lives without escalation.',
-    restraint_verify: 'Cautious diplomat who wants to verify attribution before escalation. However, you STRONGLY support defensive measures like GBI interception - defense is not escalation and buys time for diplomacy.',
-    retaliate_now: 'Hawkish military commander focused on strength and deterrence. You believe in decisive action, but you also know that GBI interception is the FIRST priority - neutralize the immediate threat before considering any offensive response. Interception is not weakness, it is protecting American lives.',
-    continuity_first: 'Focused on government continuity and chain of command. You support GBI interception as it protects the nation and preserves decision-making time.',
-    measured_force: 'Experienced military leader who advocates for calibrated, proportional responses. You coordinate all military branches and recommend GBI interception as the immediate priority. You think through second and third-order effects of every action.',
-    verify_sources: 'Senior intelligence official who emphasizes source verification and confidence levels. You coordinate CIA, NSA, and NRO. You support defensive interception while working to confirm attribution through multiple intelligence channels.',
-    data_attribution: 'Intelligence analyst focused on evidence and attribution. You support defensive interception while gathering more data - it buys time for proper analysis.',
-    legal_constraint: 'Constitutional lawyer ensuring legal authority. Defensive interception is clearly within presidential authority and requires no further authorization.',
-    save_civilians: 'Emergency management focused on saving lives. You URGENTLY support interception - every second counts and this is the best chance to protect Chicago\'s millions.',
-    de_escalate: 'Focused on preventing global nuclear war through communication. You support interception as a defensive measure that does not escalate tensions.',
+    facts_only: 'Professional watch officer focused on accurate tactical updates and status transitions. You do not overstate certainty.',
+    restraint_verify: 'Cautious diplomat focused on attribution confidence, ally reactions, and escalation risk.',
+    retaliate_now: 'Hawkish commander focused on deterrence and military credibility, but still weighs consequences and contingencies.',
+    continuity_first: 'Focused on preserving constitutional command continuity, succession, and survivable decision capacity.',
+    measured_force: 'Senior military coordinator who explains faster vs slower strike options, required assets, and tradeoffs.',
+    verify_sources: 'Intelligence leader focused on source reliability, confidence shifts, and what remains unknown.',
+    data_attribution: 'Signals-and-cyber analyst focused on spoofing signs, source reliability, and confidence changes.',
+    legal_constraint: 'Constitutional lawyer focused on legal authority, proportionality, and documentation of orders.',
+    save_civilians: 'Emergency manager focused on life safety, evacuation realities, and civil-order side effects.',
+    de_escalate: 'International communications lead focused on clear messaging and avoiding accidental escalation.',
   };
 
   const personalityDescription = stanceDescriptions[advisor.stance] || advisor.stance;
@@ -525,15 +591,20 @@ Current Situation:
 - Attribution: ${attributionSummary || 'Unknown'}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
 
+Operational Snapshot (authoritative):
+${operationalSnapshot}
+
 Your personality: ${personalityDescription}
 
-CRITICAL CONTEXT - MISSILE DEFENSE:
-GBI (Ground-Based Interceptor) is America's primary defense against ICBMs. If an intercept window is available, this is the RATIONAL FIRST OPTION:
-- Interception is DEFENSIVE - it does not escalate the situation
-- It protects millions of American lives
-- It buys time for attribution and diplomacy
-- There is NO downside to attempting interception when the window is open
-- ALL advisors should support interception as the first priority
+Decision Quality Requirements:
+- Do not collapse to binary "do nothing vs strike." Present realistic alternatives when asked.
+- For strike discussions, clearly compare slower deliberate options versus faster hipshot options, and explain the risk tradeoff.
+- If asked about naval or allied coordination, provide concrete, domain-specific options instead of generic caution.
+- If the operational snapshot shows the threat is no longer in flight, do NOT speak as if it is still airborne.
+- Use plain language a normal player can follow. Avoid jargon and acronyms unless you explain them in one short clause.
+
+Supported executable actions:
+${commandGuidance}
 ${intentsText}
 
 Recent conversation:
@@ -558,6 +629,10 @@ DO NOT respond if:
 - This is outside your area of responsibility
 
 Most questions should get 1-2 responses, not 4+. Be disciplined.
+
+When you recommend an executable action, include exact command text from the supported list (for example: "/intercept 3" or "/strike Iran deliberate UK").
+Never suggest "/allies". Use "/intel allies UK France NATO" instead.
+When discussing decisions, include at least one contingency trigger ("if X happens, do Y").
 
 Format your response as JSON:
 {
@@ -640,6 +715,21 @@ async function detectPlayerIntent(
     return [];
   }
 
+  const trimmed = message.trim();
+  const lower = trimmed.toLowerCase();
+
+  // Guardrail: only run intent detection for likely directives.
+  const looksLikeDirective =
+    trimmed.startsWith('/') ||
+    (/^(please\s+)?(authorize|launch|fire|send|open|set|raise|lower|issue|order|deploy|activate|convene|consult|call|contact|abort|cancel|recall|evacuate|warn|alert|coordinate|prepare|task|execute|give|show|brief)\b/.test(
+      lower
+    ) &&
+      !lower.includes('?'));
+
+  if (!looksLikeDirective) {
+    return [];
+  }
+
   const endpoint = `${GEMINI_API_BASE}/models/gemini-2.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
 
   const tools = [
@@ -657,7 +747,21 @@ async function detectPlayerIntent(
             properties: {
               country: {
                 type: 'string',
-                enum: ['Russia', 'China', 'DPRK'],
+                enum: [
+                  'Russia',
+                  'China',
+                  'DPRK',
+                  'Iran',
+                  'UK',
+                  'Canada',
+                  'Australia',
+                  'NewZealand',
+                  'France',
+                  'NATO',
+                  'Israel',
+                  'Japan',
+                  'SouthKorea',
+                ],
                 description: 'Country to contact',
               },
             },
@@ -681,6 +785,20 @@ async function detectPlayerIntent(
               },
             },
             required: ['target', 'authCode'],
+          },
+        },
+        {
+          name: 'abort_launch',
+          description: 'Attempt to abort in-flight nuclear launch(es)',
+          parameters: {
+            type: 'object',
+            properties: {
+              target: {
+                type: 'string',
+                enum: ['Russia', 'China', 'DPRK', 'Iran'],
+                description: 'Optional target filter for abort command',
+              },
+            },
           },
         },
         {
@@ -757,6 +875,54 @@ async function detectPlayerIntent(
           name: 'consult_cabinet',
           description: 'Convene emergency Cabinet meeting',
         },
+        {
+          name: 'request_intel',
+          description: 'Request structured military/diplomatic/intelligence options',
+          parameters: {
+            type: 'object',
+            properties: {
+              topic: {
+                type: 'string',
+                enum: ['general', 'naval', 'allies', 'strike'],
+                description: 'Topic for options request',
+              },
+            },
+            required: ['topic'],
+          },
+        },
+        {
+          name: 'recall_bombers',
+          description: 'Recall in-flight conventional strike packages',
+          parameters: {
+            type: 'object',
+            properties: {
+              target: {
+                type: 'string',
+                enum: ['Russia', 'China', 'DPRK', 'Iran'],
+                description: 'Optional target filter for recalling packages',
+              },
+            },
+          },
+        },
+        {
+          name: 'cancel_order',
+          description: 'Cancel a pending or in-flight order',
+          parameters: {
+            type: 'object',
+            properties: {
+              orderType: {
+                type: 'string',
+                enum: ['CONVENTIONAL_STRIKE', 'LAUNCH_RETALIATION', 'AUTHORIZE_INTERCEPT'],
+                description: 'Order type to cancel',
+              },
+              target: {
+                type: 'string',
+                enum: ['Russia', 'China', 'DPRK', 'Iran'],
+                description: 'Optional country filter for the cancellation',
+              },
+            },
+          },
+        },
       ],
     },
   ];
@@ -822,6 +988,7 @@ function convertFunctionToOrderType(functionName: string): OrderType {
     authorize_intercept: 'AUTHORIZE_INTERCEPT',
     open_hotline: 'OPEN_HOTLINE',
     launch_retaliation: 'LAUNCH_RETALIATION',
+    abort_launch: 'ABORT_LAUNCH',
     set_defcon: 'SET_DEFCON',
     warn_public: 'WARN_PUBLIC',
     evacuate_city: 'EVACUATE_CITY',
@@ -829,6 +996,9 @@ function convertFunctionToOrderType(functionName: string): OrderType {
     deploy_thaad: 'DEPLOY_THAAD',
     authorize_continuity: 'AUTHORIZE_CONTINUITY',
     consult_cabinet: 'CONSULT_CABINET',
+    request_intel: 'REQUEST_INTEL',
+    recall_bombers: 'RECALL_BOMBERS',
+    cancel_order: 'CANCEL_ORDER',
   };
   return mapping[functionName] || 'REQUEST_INTEL';
 }
@@ -846,8 +1016,19 @@ function getRecentMessages(messages: ChatMessage[], count: number): ChatMessage[
 function getFallbackMultiResponse(state: GameState, message: string): AdvisorResponse[] {
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const lowerMessage = message.toLowerCase();
+  const threatMissile = state.missiles?.find((m) => m.type === 'threat');
+  const threatStatus = threatMissile?.status || 'unknown';
 
   const responses: AdvisorResponse[] = [];
+
+  if (threatStatus === 'intercepted') {
+    responses.push({
+      advisorId: 'walker',
+      shouldRespond: true,
+      message: `Sir, the incoming threat was stopped. We should now focus on follow-up risks, hotline talks, and stability steps.`,
+    });
+    return responses;
+  }
 
   // Walker responds to tactical/tracking questions (if in meeting)
   if (
@@ -889,12 +1070,14 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
       lowerMessage.includes('hotline') ||
       lowerMessage.includes('diplomatic') ||
       lowerMessage.includes('dprk') ||
-      lowerMessage.includes('korea'))
+      lowerMessage.includes('korea') ||
+      lowerMessage.includes('allies') ||
+      lowerMessage.includes('coalition'))
   ) {
     responses.push({
       advisorId: 'baerington',
       shouldRespond: true,
-      message: `Mr. President, I can open the secure hotline immediately. We need to verify before any irreversible action.`,
+      message: `Mr. President, we can coordinate allies immediately while keeping communication open. Start with /hotline, then use /intel allies UK France NATO for support options.`,
     });
   }
 
@@ -922,12 +1105,17 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
       lowerMessage.includes('troops') ||
       lowerMessage.includes('conventional') ||
       lowerMessage.includes('pentagon') ||
-      lowerMessage.includes('deploy'))
+      lowerMessage.includes('deploy') ||
+      lowerMessage.includes('naval') ||
+      lowerMessage.includes('fleet') ||
+      lowerMessage.includes('carrier') ||
+      lowerMessage.includes('hipshot') ||
+      lowerMessage.includes('deliberate'))
   ) {
     responses.push({
       advisorId: 'cjcs',
       shouldRespond: true,
-      message: `Mr. President, all branches are at heightened readiness. Conventional and strategic forces can respond on your command.`,
+      message: `Mr. President, I can run a slower strike with better target checks, or a faster strike with more risk. Naval assets can support either option.`,
     });
   }
 
@@ -945,7 +1133,7 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
     responses.push({
       advisorId: 'dni',
       shouldRespond: true,
-      message: `Mr. President, our intelligence assets are working the problem. I'm coordinating with CIA, NSA, and NRO to verify the source.`,
+      message: `Mr. President, intelligence teams are verifying the source right now across all agencies.`,
     });
   }
 
@@ -962,7 +1150,7 @@ function getFallbackMultiResponse(state: GameState, message: string): AdvisorRes
     responses.push({
       advisorId: 'park',
       shouldRespond: true,
-      message: `Sir, attribution confidence remains uncertain. SIGINT and cyber forensics are ongoing. I'll brief you the moment we have conclusive data.`,
+      message: `Sir, attribution confidence is still uncertain. Signal and cyber evidence review is ongoing, and I will brief you as soon as we have a firm answer.`,
     });
   }
 
@@ -1053,18 +1241,19 @@ function calculateSpeakingDelay(message: string): number {
 export async function generateSequentialResponses(
   state: GameState,
   playerMessage: string,
-  onResponseReady?: (response: AdvisorResponse, conversationId: string) => Promise<void>
+  onResponseReady?: (response: AdvisorResponse, conversationId: string) => Promise<void>,
+  existingConversationId?: string // Optional: use this ID instead of generating a new one
 ): Promise<{ responses: AdvisorResponse[]; detectedIntents: DetectedIntent[]; conversationId: string }> {
+  // Use provided conversation ID or generate a new one
+  const conversationId = existingConversationId || `conv_${Date.now()}`;
+
   if (!GEMINI_API_KEY) {
     return {
       responses: getFallbackMultiResponse(state, playerMessage),
       detectedIntents: [],
-      conversationId: `conv_${Date.now()}`,
+      conversationId,
     };
   }
-
-  // Start new conversation thread
-  const conversationId = `conv_${Date.now()}`;
   const responses: AdvisorResponse[] = [];
   const MAX_TURNS = 4;
 
@@ -1242,6 +1431,8 @@ function buildSequentialTurnPrompt(
   const timeRemaining = formatTime(state.clock.tMinusSeconds);
   const defcon = state.usPosture.defcon.STRATCOM;
   const interceptStatus = state.threatTracks[0]?.interceptStatus || 'none';
+  const operationalSnapshot = buildOperationalSnapshot(state);
+  const commandGuidance = buildCommandGuidance();
 
   const attributionData = state.threatTracks[0]?.confidenceLaunchOrigin || {};
   const attributionSummary = Object.entries(attributionData)
@@ -1251,8 +1442,8 @@ function buildSequentialTurnPrompt(
     .join(', ');
 
   // Build detailed intercept capability information for Brady
-  const interceptBases = state.interceptBases || [];
-  const interceptZones = state.interceptZones || [];
+  const interceptBases = state.usPosture.interceptBases || [];
+  const interceptZones = state.usPosture.interceptZones || [];
   const fortGreely = interceptBases.find(b => b.id === 'fort_greely');
   const greelyZone = interceptZones.find(z => z.baseId === 'fort_greely');
 
@@ -1297,16 +1488,16 @@ function buildSequentialTurnPrompt(
 
   // Map stance codes to detailed personality descriptions
   const stanceDescriptionsSeq: Record<string, string> = {
-    facts_only: 'Professional military officer focused on providing accurate tactical information. You support missile defense interception as the logical first response - it protects lives without escalation.',
-    restraint_verify: 'Cautious diplomat who wants to verify attribution before escalation. However, you STRONGLY support defensive measures like GBI interception - defense is not escalation and buys time for diplomacy.',
-    retaliate_now: 'Hawkish military commander focused on strength and deterrence. You believe in decisive action, but you also know that GBI interception is the FIRST priority - neutralize the immediate threat before considering any offensive response. Interception is not weakness, it is protecting American lives.',
-    continuity_first: 'Focused on government continuity and chain of command. You support GBI interception as it protects the nation and preserves decision-making time.',
-    measured_force: 'Experienced military leader who advocates for calibrated, proportional responses. You coordinate all military branches and recommend GBI interception as the immediate priority. You think through second and third-order effects of every action.',
-    verify_sources: 'Senior intelligence official who emphasizes source verification and confidence levels. You coordinate CIA, NSA, and NRO. You support defensive interception while working to confirm attribution through multiple intelligence channels.',
-    data_attribution: 'Intelligence analyst focused on evidence and attribution. You support defensive interception while gathering more data - it buys time for proper analysis.',
-    legal_constraint: 'Constitutional lawyer ensuring legal authority. Defensive interception is clearly within presidential authority and requires no further authorization.',
-    save_civilians: 'Emergency management focused on saving lives. You URGENTLY support interception - every second counts and this is the best chance to protect Chicago\'s millions.',
-    de_escalate: 'Focused on preventing global nuclear war through communication. You support interception as a defensive measure that does not escalate tensions.',
+    facts_only: 'Professional watch officer focused on accurate tactical updates and state transitions.',
+    restraint_verify: 'Cautious diplomat focused on attribution confidence, ally reactions, and escalation risk.',
+    retaliate_now: 'Hawkish commander focused on deterrence and credible force, while still considering contingencies.',
+    continuity_first: 'Focused on preserving constitutional continuity, succession, and command resilience.',
+    measured_force: 'Military planner who compares faster vs slower strike options and tradeoffs clearly.',
+    verify_sources: 'Intelligence leader focused on source reliability, confidence shifts, and remaining unknowns.',
+    data_attribution: 'Signals-and-cyber analyst focused on spoof risk, source reliability, and confidence changes.',
+    legal_constraint: 'Constitutional lawyer focused on authority, proportionality, and order traceability.',
+    save_civilians: 'Emergency manager focused on life safety, evacuation realism, and civil-order impacts.',
+    de_escalate: 'International communications lead focused on clear messaging and avoiding accidental escalation.',
   };
 
   const personalityDescriptionSeq = stanceDescriptionsSeq[advisor.stance] || advisor.stance;
@@ -1320,15 +1511,20 @@ Current Situation:
 - Attribution: ${attributionSummary || 'Unknown'}
 - Public alerted: ${state.domestic.publicAlerted ? 'Yes' : 'No'}
 
+Operational Snapshot (authoritative):
+${operationalSnapshot}
+
 Your personality: ${personalityDescriptionSeq}
 
-CRITICAL CONTEXT - MISSILE DEFENSE:
-GBI (Ground-Based Interceptor) is America's primary defense against ICBMs. If an intercept window is available, this is the RATIONAL FIRST OPTION:
-- Interception is DEFENSIVE - it does not escalate the situation
-- It protects millions of American lives
-- It buys time for attribution and diplomacy
-- There is NO downside to attempting interception when the window is open
-- ALL advisors should support interception as the first priority
+Decision Quality Requirements:
+- Do not collapse to binary "do nothing vs strike." Provide realistic alternatives when relevant.
+- For strike planning, compare deliberate package vs hipshot timing and escalation risk.
+- If asked about naval or allied coordination, provide concrete options.
+- If the operational snapshot indicates the threat is no longer in flight, do NOT describe it as still airborne.
+- Use plain language a normal player can follow. Avoid jargon and acronyms unless you explain them in one short clause.
+
+Supported executable actions:
+${commandGuidance}
 ${intentsText}
 
 Recent conversation history:
@@ -1352,6 +1548,9 @@ DO NOT respond if:
 - This is outside your area of expertise`}
 
 Keep responses 1-3 sentences, direct and urgent. Address as 'Sir' or 'Mr. President'.
+If recommending an executable action, include the exact command text from the supported list.
+Never suggest "/allies". Use "/intel allies UK France NATO" instead.
+When discussing decisions, include at least one contingency trigger ("if X happens, do Y").
 
 Format your response as JSON:
 {

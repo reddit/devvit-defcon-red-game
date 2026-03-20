@@ -4,14 +4,28 @@ import { context, requestExpandedMode } from '@devvit/web/client';
 import { ScenarioId } from '../shared/types/game';
 import './index.css';
 
+interface GlobalStats {
+  totalSessions: number;
+  nuclearWars: number;
+}
+
 function ScenarioBriefing() {
   const [showNotification, setShowNotification] = useState(false);
   const [typedText, setTypedText] = useState('');
   const [showButton, setShowButton] = useState(false);
+  const [stats, setStats] = useState<GlobalStats | null>(null);
 
   // Get scenario data from postData
   const scenarioId = (context.postData?.scenarioId as ScenarioId) || 'rogue_dprk_slbm';
   const configuredTime = (context.postData?.configuredTime as number) || 31;
+
+  // Fetch global stats
+  useEffect(() => {
+    fetch('/api/stats')
+      .then(res => res.json())
+      .then(data => setStats(data))
+      .catch(() => setStats(null));
+  }, []);
 
   // Countdown starts at configured time + 10 seconds
   const initialSeconds = (configuredTime * 60) + 10;
@@ -217,6 +231,38 @@ function ScenarioBriefing() {
             </div>
           </button>
         </div>
+
+        {/* Global stats - compact display */}
+        {stats && stats.totalSessions > 0 && (
+          <div
+            className={`w-full flex justify-center gap-4 transition-all duration-500 ease-out ${
+              showButton ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            <div className="text-center">
+              <div
+                className="text-green-400 text-sm font-bold font-mono tabular-nums"
+                style={{ textShadow: '0 0 8px rgba(74, 222, 128, 0.6)' }}
+              >
+                {stats.totalSessions.toLocaleString()}
+              </div>
+              <div className="text-green-400/60 text-[9px] font-mono tracking-wider">
+                CRISES MANAGED
+              </div>
+            </div>
+            <div className="text-center">
+              <div
+                className="text-red-400 text-sm font-bold font-mono tabular-nums"
+                style={{ textShadow: '0 0 8px rgba(248, 113, 113, 0.6)' }}
+              >
+                {stats.nuclearWars.toLocaleString()}
+              </div>
+              <div className="text-red-400/60 text-[9px] font-mono tracking-wider">
+                NUCLEAR WARS
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Add custom animations */}

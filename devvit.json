@@ -105,13 +105,12 @@
     "onAppInstall": "/internal/on-app-install"
   },
   "scheduler": {
-    "jobs": [
-      {
-        "name": "daily-crisis-post",
+    "tasks": {
+      "daily-crisis-post": {
         "endpoint": "/internal/scheduler/daily-crisis",
-        "schedule": "0 0 * * *"
+        "cron": "0 0 * * *"
       }
-    ]
+    }
   },
   "dev": {
     "subreddit": "defcon_red_dev"

@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import { OrderType } from '../../shared/types/api';
-
-// Debug flag - set to false to hide dev tools
-const ENABLE_DEV_TOOLS = true;
+import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
 
 interface DebugPanelProps {
   sessionId: string;
@@ -10,6 +8,7 @@ interface DebugPanelProps {
   username?: string;
   scenarioId?: string;
   scenarioName?: string;
+  isAdmin?: boolean; // Only admins see dev tools
   onClose: () => void;
   onPrepopulateChat?: (text: string) => void;
 }
@@ -31,11 +30,10 @@ const colorClasses = {
   green: 'bg-green-900/60 hover:bg-green-800/80 border-green-700',
 };
 
-export function DebugPanel({ sessionId, launchCode, scenarioId, scenarioName, onClose, onPrepopulateChat }: DebugPanelProps) {
+export function DebugPanel({ sessionId, launchCode, scenarioId, scenarioName, isAdmin, onClose, onPrepopulateChat }: DebugPanelProps) {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<string>('');
-
-  const isDevMode = ENABLE_DEV_TOOLS;
+  const [showAnalytics, setShowAnalytics] = useState(false);
 
   // Commands that prepopulate the chat (user needs to add parameters)
   const prepopulateCommands: CommandDef[] = [
@@ -188,8 +186,8 @@ export function DebugPanel({ sessionId, launchCode, scenarioId, scenarioName, on
             </div>
           </div>
 
-          {/* Dev Tools */}
-          {isDevMode && (
+          {/* Dev Tools - Admin Only */}
+          {isAdmin && (
             <div className="space-y-2 border-t-2 border-purple-500 pt-3">
               <h3 className="text-xs font-bold text-purple-400 uppercase tracking-wider">
                 Dev Tools
@@ -252,6 +250,14 @@ export function DebugPanel({ sessionId, launchCode, scenarioId, scenarioName, on
                   🚨 False Alarm
                 </button>
               </div>
+
+              {/* Admin Analytics Button */}
+              <button
+                onClick={() => setShowAnalytics(true)}
+                className="w-full bg-purple-900/50 hover:bg-purple-800/70 border border-purple-700 text-white px-3 py-2 rounded text-sm font-mono mt-2"
+              >
+                📊 Admin Analytics
+              </button>
             </div>
           )}
 
@@ -267,6 +273,11 @@ export function DebugPanel({ sessionId, launchCode, scenarioId, scenarioName, on
           </div>
         </div>
       </div>
+
+      {/* Admin Analytics Panel */}
+      {showAnalytics && (
+        <AdminAnalyticsPanel onClose={() => setShowAnalytics(false)} />
+      )}
     </div>
   );
 }
