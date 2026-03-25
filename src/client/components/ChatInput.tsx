@@ -36,6 +36,7 @@ const SLASH_COMMANDS: AutocompleteSuggestion[] = [
   { value: '/hotline', label: '/hotline', description: 'Open hotline (+ country)', category: 'diplomatic' },
   { value: '/naval', label: '/naval', description: 'Request naval asset options', category: 'military' },
   { value: '/intel', label: '/intel', description: 'Request structured decision options', category: 'diplomatic' },
+  { value: '/action', label: '/action', description: 'Execute scenario-defined action id', category: 'military' },
   { value: '/alert', label: '/alert', description: 'Issue public warning', category: 'domestic' },
   { value: '/evacuate', label: '/evacuate', description: 'Order city evacuation', category: 'domestic' },
   { value: '/cog', label: '/cog', description: 'Activate Continuity of Government', category: 'domestic' },

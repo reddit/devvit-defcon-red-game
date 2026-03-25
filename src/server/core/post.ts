@@ -49,16 +49,33 @@ const SCENARIO_CLICKBAIT: Record<ScenarioId, string[]> = {
  * Generate a post title with date and clickbait hook
  * Format: "YYYY-MM-DD | Nuke inbound - [Clickbait Question]"
  */
-function generatePostTitle(scenarioId: ScenarioId): string {
+function isBuiltInScenarioId(scenarioId: string): scenarioId is ScenarioId {
+  return (ALL_SCENARIOS as string[]).includes(scenarioId);
+}
+
+function formatGeneratedScenarioLabel(scenarioId: string): string {
+  return scenarioId
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+    .slice(0, 80);
+}
+
+function generatePostTitle(scenarioId: string): string {
   const today = new Date();
   const dateStr = today.toISOString().split('T')[0]; // YYYY-MM-DD
-  const questions = SCENARIO_CLICKBAIT[scenarioId] || ['What would you do?'];
-  const question = questions[Math.floor(Math.random() * questions.length)];
-  return `${dateStr} | Nuke inbound - ${question}`;
+  if (isBuiltInScenarioId(scenarioId)) {
+    const questions = SCENARIO_CLICKBAIT[scenarioId] || ['What would you do?'];
+    const question = questions[Math.floor(Math.random() * questions.length)];
+    return `${dateStr} | Nuke inbound - ${question}`;
+  }
+
+  const label = formatGeneratedScenarioLabel(scenarioId);
+  return `${dateStr} | Crisis briefing - ${label || 'Generated Scenario'}`;
 }
 
 export interface CreatePostOptions {
-  scenarioId?: ScenarioId;
+  scenarioId?: string;
   configuredTime?: number; // in minutes
   title?: string;
 }

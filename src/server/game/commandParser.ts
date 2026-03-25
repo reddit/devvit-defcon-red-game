@@ -304,6 +304,21 @@ const SLASH_COMMANDS: SlashCommand[] = [
     feedback: 'Compiling decision options...',
   },
 
+  // EXECUTE DECLARATIVE SCENARIO ACTION
+  {
+    aliases: ['action'],
+    orderType: 'EXECUTE_SCENARIO_ACTION',
+    extractPayload: (args) => {
+      const trimmed = args.trim();
+      const firstSpace = trimmed.indexOf(' ');
+      const actionId = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).trim();
+      return {
+        actionId,
+      };
+    },
+    feedback: 'Executing scenario action...',
+  },
+
   // REQUEST NAVAL OPTIONS
   {
     aliases: ['naval', 'fleet'],
@@ -438,6 +453,16 @@ function parseSlashAlias(commandName: string, args: string): ParsedCommand {
           return {
             matched: true,
             feedback: 'Nuclear launch requires both an authorization code and target country. Example: /nuke H7K3M2NP Russia',
+          };
+        }
+      }
+
+      // Scenario action execution requires action identifier
+      if (cmd.orderType === 'EXECUTE_SCENARIO_ACTION') {
+        if (!payload.actionId) {
+          return {
+            matched: true,
+            feedback: 'Scenario action requires an action id. Example: /action verify_attribution',
           };
         }
       }
@@ -592,6 +617,7 @@ export function getCommandHelp(): string {
 - /thaad - Deploy terminal defense
 - /cabinet - Convene NSC meeting
 - /intel [topic] - Request structured options/intelligence brief
+- /action <actionId> - Execute scenario-defined action (DSL runtime scenarios)
 - /naval [tasking] - Request naval posture and asset options
 - /intel allies <countries> - Request allied coordination options
 - /strike <country> - Conventional strike (Tomahawk missiles, NOT nuclear)

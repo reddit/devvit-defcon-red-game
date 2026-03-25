@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { applyOrder } from '../../src/server/game/orders';
 import { OrderType } from '../../src/shared/types/api';
 import { createHarnessState } from './fixtures';
+import { activateScenarioRuntime } from '../../src/server/game/scenarioRuntime';
 
 const ALL_ORDER_TYPES: OrderType[] = [
   'SET_DEFCON',
@@ -20,6 +21,7 @@ const ALL_ORDER_TYPES: OrderType[] = [
   'CONSULT_CABINET',
   'VIEW_SETTINGS',
   'SET_GENDER',
+  'EXECUTE_SCENARIO_ACTION',
 ];
 
 function prepareStateForOrder(state: ReturnType<typeof createHarnessState>, orderType: OrderType): void {
@@ -37,6 +39,50 @@ function prepareStateForOrder(state: ReturnType<typeof createHarnessState>, orde
       payload: { target: 'Russia', strikeTempo: 'deliberate' },
       timestamp: Date.now(),
     });
+  }
+
+  if (orderType === 'EXECUTE_SCENARIO_ACTION') {
+    activateScenarioRuntime(
+      state,
+      {
+        version: '1.0',
+        metadata: {
+          scenarioId: 'harness_runtime',
+          title: 'Harness Runtime',
+          maxDurationSeconds: 1200,
+          singleDecisionFocus: true,
+          publishState: 'published',
+        },
+        roles: [
+          { id: 'player_president', kind: 'player', displayName: 'President' },
+          { id: 'system', kind: 'system', displayName: 'System' },
+        ],
+        actions: [
+          {
+            id: 'harness_action',
+            label: 'Harness Action',
+            actorRoleId: 'player_president',
+            aliases: ['harness'],
+            isPrimaryDecision: true,
+            immediateEffects: [
+              {
+                type: 'STATE_PATCH',
+                path: 'domestic.cogActivated',
+                op: 'set',
+                value: true,
+              },
+              {
+                type: 'MESSAGE',
+                role: 'system',
+                template: 'Harness runtime action executed.',
+              },
+            ],
+          },
+        ],
+        timeline: [],
+      },
+      'dsl'
+    );
   }
 }
 
@@ -74,6 +120,8 @@ function buildPayload(state: ReturnType<typeof createHarnessState>, orderType: O
       return {};
     case 'SET_GENDER':
       return { preference: 'nonbinary' };
+    case 'EXECUTE_SCENARIO_ACTION':
+      return { actionId: 'harness_action' };
     default:
       return {};
   }

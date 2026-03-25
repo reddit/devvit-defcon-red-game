@@ -44,6 +44,10 @@ The harness is intentionally narrow and targets gameplay issues reported by play
 - `tests/harness/orderTypeCoverage.harness.test.ts`
 - `tests/harness/replayDsl.ts`
 - `tests/harness/replaySimulation.harness.test.ts`
+- `tests/harness/scenarioValidator.harness.test.ts`
+- `tests/harness/scenarioRuntime.harness.test.ts`
+- `tests/harness/scenarioCatalog.harness.test.ts`
+- `tests/harness/scenarioGeneration.harness.test.ts`
 
 ## Replay Harness
 
@@ -52,4 +56,17 @@ For deterministic end-to-end simulation checks, use the seeded replay helper:
 - `runSeededReplay(...)` in `tests/harness/replayDsl.ts`
 - supports commands, direct orders, ticks, and inline assertions
 - uses deterministic seeded randomness to make runs repeatable in CI
+
+## DSL Runtime Coverage
+
+The harness now also validates the declarative scenario runtime pipeline:
+
+- schema and semantic validation checks (`scenarioValidator.harness.test.ts`)
+- interpreter execution for immediate, delayed, and chained effects (`scenarioRuntime.harness.test.ts`)
+- replay integration with deterministic DSL fixtures (`replaySimulation.harness.test.ts`)
+
+It also validates generated-scenario publishing and startup resolution:
+
+- generated scenario catalog persistence/resolution (`scenarioCatalog.harness.test.ts`)
+- AI bundle parsing + template/DSL validation (`scenarioGeneration.harness.test.ts`)
 

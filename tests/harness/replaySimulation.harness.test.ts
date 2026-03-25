@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ScenarioId } from '../../src/shared/types/api';
 import { replay, runSeededReplay } from './replayDsl';
+import { activateScenarioRuntime } from '../../src/server/game/scenarioRuntime';
 
 function assertCoreInvariants(state: Awaited<ReturnType<typeof runSeededReplay>>['state']): void {
   expect(state.domestic.panicLevel).toBeGreaterThanOrEqual(0);
@@ -51,6 +52,78 @@ describe('Replay Simulation Harness', () => {
     expect(strike?.bda).toBeDefined();
     expect(state.messages.some((m) => m.content.includes('STRIKE RESULT'))).toBe(true);
     expect(state.messages.some((m) => m.content.toLowerCase().includes('leadership impact'))).toBe(true);
+  });
+
+  it('replays declarative DSL fixture with deterministic scheduled effects', async () => {
+    const { state } = await runSeededReplay({
+      scenarioId: 'rogue_dprk_slbm',
+      seed: 91,
+      initialTimeToImpactMinutes: 20,
+      mutateInitialState: (s) => {
+        activateScenarioRuntime(
+          s,
+          {
+            version: '1.0',
+            metadata: {
+              scenarioId: 'replay_dsl_fixture',
+              title: 'Replay DSL Fixture',
+              maxDurationSeconds: 1200,
+              singleDecisionFocus: true,
+              publishState: 'published',
+            },
+            roles: [
+              { id: 'player_president', kind: 'player', displayName: 'President' },
+              { id: 'system', kind: 'system', displayName: 'System' },
+            ],
+            actions: [
+              {
+                id: 'deescalate_window',
+                label: 'De-escalate Window',
+                actorRoleId: 'player_president',
+                aliases: ['deescalate'],
+                isPrimaryDecision: true,
+                immediateEffects: [
+                  {
+                    type: 'STATE_PATCH',
+                    path: 'domestic.cogActivated',
+                    op: 'set',
+                    value: true,
+                  },
+                  {
+                    type: 'VIS_EVENT',
+                    channel: 'ops',
+                    event: 'deescalation-window-opened',
+                    payload: { severity: 'moderate' },
+                  },
+                ],
+                delayedEffects: [
+                  {
+                    delaySeconds: 10,
+                    effects: [
+                      {
+                        type: 'STATE_PATCH',
+                        path: 'foreignPosture.Russia.hotlineStatus',
+                        op: 'set',
+                        value: 'contacted',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          'dsl'
+        );
+      },
+      steps: [
+        replay.order('EXECUTE_SCENARIO_ACTION', { actionId: 'deescalate_window' }),
+        replay.tick(10),
+      ],
+    });
+
+    expect(state.domestic.cogActivated).toBe(true);
+    expect(state.foreignPosture.Russia.hotlineStatus).toBe('contacted');
+    expect(state.runtime?.visualizationEvents.some((evt) => evt.channel === 'ops')).toBe(true);
   });
 
   it('keeps ally planning while removed /allies command stays unavailable', async () => {

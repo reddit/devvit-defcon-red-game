@@ -6,6 +6,7 @@ import { generateCinematicImages } from '../ai/imageGeneration';
 import { getGeminiApiKey } from '../ai/gemini';
 import { saveState } from './state';
 import { getSalutation } from '../utils/salutation';
+import { processScenarioRuntimeTick } from './scenarioRuntime';
 
 // Track active image generation to avoid duplicates
 const activeImageGenerations = new Set<string>();
@@ -91,6 +92,7 @@ export async function advanceTick(state: GameState): Promise<GameState> {
     if (state.terminalModeTimer !== undefined) {
       state.terminalModeTimer = Math.max(0, state.terminalModeTimer - state.clock.tickSeconds);
       processConventionalStrikes(state);
+      processScenarioRuntimeTick(state);
 
       // Transition to cinematic sequence when terminal mode expires
       if (state.terminalModeTimer <= 0) {
@@ -192,6 +194,7 @@ export async function advanceTick(state: GameState): Promise<GameState> {
   // V3 - Update unified missile array
   processUnifiedMissiles(state);
   processConventionalStrikes(state);
+  processScenarioRuntimeTick(state);
 
   // Natural drift in advisor stress and foreign hairTrigger
   applyNaturalDrift(state);
@@ -853,6 +856,10 @@ function isDuplicateMessage(state: GameState, content: string, withinSeconds: nu
  * Apply scenario-driven attribution confidence updates based on timeline
  */
 function applyScenarioAttributionUpdates(state: GameState): void {
+  if (state.runtime?.source === 'dsl' && state.runtime.enabled) {
+    return;
+  }
+
   const currentTMinus = state.clock.tMinusSeconds;
   const scenario = state.scenario;
 
@@ -1001,6 +1008,10 @@ function determineRelevantAdvisor(intelBrief: string): 'walker' | 'baerington' |
  * Trigger scenario-specific events based on timeline
  */
 async function triggerScenarioEvents(state: GameState): Promise<void> {
+  if (state.runtime?.source === 'dsl' && state.runtime.enabled) {
+    return;
+  }
+
   const currentTMinus = state.clock.tMinusSeconds;
   const scenario = state.scenario;
 

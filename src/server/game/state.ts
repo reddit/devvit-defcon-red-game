@@ -2,6 +2,7 @@ import { redis } from '@devvit/web/server';
 import { GameState, GameConfig, ChatMessage, GameOutcome } from '../../shared/types/api';
 import { GenderPreference } from '../../shared/types/game';
 import { createInitialState } from './scenarios';
+import { resolveScenarioDefinition } from './scenarioCatalog';
 
 // Session expires after 2 hours of inactivity
 const SESSION_TTL_SECONDS = 7200;
@@ -32,7 +33,8 @@ function getConfigKey(sessionId: string): string {
  */
 export async function createSession(config: GameConfig): Promise<GameState> {
   const sessionId = generateSessionId();
-  const state = createInitialState(sessionId, config);
+  const scenario = await resolveScenarioDefinition(config.scenarioId);
+  const state = createInitialState(sessionId, config, scenario);
 
   // Save state and config to Redis
   await Promise.all([
@@ -168,6 +170,9 @@ export function sanitizeStateForClient(state: GameState): GameState {
       DPRK: { hairTriggerMod: 0 },
     },
   };
+
+  // Keep runtime internals server-side until client wiring is implemented.
+  sanitized.runtime = undefined;
 
   return sanitized;
 }

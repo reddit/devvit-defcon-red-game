@@ -38,6 +38,11 @@
         "type": "string",
         "label": "Gemini API Key",
         "isSecret": true
+      },
+      "scenarioDslAdmins": {
+        "type": "string",
+        "label": "Scenario DSL Admin Usernames (comma-separated)",
+        "isSecret": false
       }
     }
   },
@@ -77,6 +82,13 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create-custom"
+      },
+      {
+        "label": "Create AI Scenario Crisis (Admin)",
+        "description": "Generate a new scenario with AI and create a post",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-create-ai-scenario"
       },
       {
         "label": "Start Daily Scheduler",

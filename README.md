@@ -1,37 +1,91 @@
-## Devvit React Starter
+# DEFCON RED
 
-A starter to build web applications on Reddit's developer platform
+DEFCON RED is a presidential crisis simulator built on Reddit Devvit Web.
+You receive fragmented intelligence about an inbound strategic threat, interrogate advisors, open hotlines, and issue military/civil-defense commands under severe time pressure.
 
-- [Devvit](https://developers.reddit.com/): A way to build and deploy immersive games on Reddit
-- [Vite](https://vite.dev/): For compiling the webView
-- [React](https://react.dev/): For UI
-- [Express](https://expressjs.com/): For backend logic
-- [Tailwind](https://tailwindcss.com/): For styles
-- [Typescript](https://www.typescriptlang.org/): For type safety
+## What This Repo Includes
 
-## Getting Started
+- React webview client (`src/client`)
+- Express-style serverless backend (`src/server`)
+- Shared game/types layer (`src/shared`)
+- Scenario system with:
+  - built-in scenarios
+  - generated scenario support
+  - declarative scenario DSL runtime
 
-> Make sure you have Node 22 downloaded on your machine before running!
+## Tech Stack
 
-1. Run `npm create devvit@latest --template=react`
-2. Go through the installation wizard. You will need to create a Reddit account and connect it to Reddit developers
-3. Copy the command on the success page into your terminal
+- [Devvit Web](https://developers.reddit.com/)
+- TypeScript
+- React + Vite
+- Express (server routes)
+- Redis (via Devvit server capabilities)
+- Google Gemini API (optional but recommended for AI dialogue generation)
 
-## Commands
+## Requirements
 
-- `npm run dev`: Starts a development server where you can develop your application live on Reddit.
-- `npm run build`: Builds your client and server projects
-- `npm run deploy`: Uploads a new version of your app
-- `npm run launch`: Publishes your app for review
-- `npm run login`: Logs your CLI into Reddit
-- `npm run check`: Type checks, lints, and prettifies your app
+- Node.js 22+
+- A Reddit account with Devvit access
+- Devvit CLI (via `npx devvit`)
 
-## Fetch Domains
+## Quick Start
 
-The following domains are requested for this app:
+1. Install dependencies:
+   - `npm install`
+2. Log in to Devvit:
+   - `npx devvit login`
+3. Build once:
+   - `npm run build`
+4. Start a playtest install:
+   - `npx devvit playtest`
 
-- `generativelanguage.googleapis.com` - Required for Google Gemini AI API to generate advisor dialogue, hotline responses, and legal counsel assessments. The game simulates AI-controlled advisors who provide contextual briefings based on the evolving nuclear crisis state.
+If you do not configure Gemini, the game still runs using fallback text responses.
 
-## Cursor Integration
+## Gemini API Key Setup (For Forks)
 
-This template comes with a pre-configured cursor environment. To get started, [download cursor](https://www.cursor.com/downloads) and enable the `devvit-mcp` when prompted.
+This project expects the key in a Devvit **global secret setting** named `geminiApiKey` (defined in `devvit.json`).
+
+After at least one app installation exists (e.g. after `npx devvit playtest`), set your key:
+
+- `npx devvit settings set geminiApiKey`
+
+The CLI will prompt you for the value securely.
+
+You can verify settings definitions with:
+
+- `npx devvit settings list`
+
+If you plan to use the admin AI scenario publishing command, set allowed usernames:
+
+- `npx devvit settings set scenarioDslAdmins`
+
+Use a comma-separated list, for example:
+
+- `alice,bob,carol`
+
+## Security Notes
+
+- Do not hardcode API keys in source files.
+- Do not commit `.env` files or secret exports.
+- Rotate your Gemini key immediately if you suspect exposure.
+- Keep production keys in Devvit secrets/settings only.
+
+## Development Commands
+
+- `npm run dev` - run client/server/devvit together for local iteration
+- `npm run build` - build client and server bundles
+- `npm run test:harness` - run gameplay regression harness tests
+- `npm run check` - type-check, lint, and format checks
+- `npm run deploy` - upload app version
+- `npm run launch` - publish app
+
+## Project Structure
+
+- `src/client` - webview UI
+- `src/server` - backend routes, game loop, AI integrations
+- `src/shared` - shared game types and scenario definitions
+- `tests/harness` - deterministic simulation and parser/order/runtime tests
+
+## License
+
+BSD-3-Clause (see `LICENSE`).

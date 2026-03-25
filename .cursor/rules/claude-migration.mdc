@@ -1,0 +1,27 @@
+---
+description: Ported guidance from .claude/settings.local.json
+globs:
+alwaysApply: false
+---
+
+Tooling guidance migrated from the prior Claude local settings:
+
+- Prefer `devvit_search` for Devvit docs lookups.
+- Common allowed command categories:
+  - `npm run build:*`
+  - `npm run type-check:*`
+  - `npm run dev:*`
+  - `npm run:*`
+  - `npm install:*`
+  - `npm view:*`
+  - `npx devvit settings:*`
+  - `curl:*`
+  - process inspection commands (`pgrep`, `pkill`, `kill`, `jobs`, `lsof`)
+  - git staging/commit commands (`git add:*`, `git commit:*`)
+- Prefer docs from `developers.reddit.com` for platform behavior.
+
+Security expectations:
+
+- Never hardcode secrets.
+- Keep API credentials in Devvit settings/secrets.
+- Do not commit local-only agent/tool config from `.claude/`.

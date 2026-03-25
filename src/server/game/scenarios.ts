@@ -1,15 +1,21 @@
-import { GameState, GameConfig, AdvisorId } from '../../shared/types/api';
+import { GameState, GameConfig, AdvisorId, ScenarioDefinition } from '../../shared/types/api';
 import { Missile, MissileType, MissileCountry, MissileStatus, InterceptBase } from '../../shared/types/game';
 import { selectScenarioV2, generateLaunchCode } from '../../shared/scenariosV2';
 import { GBI_BASES } from './interceptGeometry';
 import { getSalutation } from '../utils/salutation';
+import { buildLegacyScenarioDslPackage } from './scenarioAdapterLegacy';
+import { activateScenarioRuntime } from './scenarioRuntime';
 
 /**
  * Create initial game state for a new session
  */
-export function createInitialState(sessionId: string, config: GameConfig): GameState {
-  // Select scenario using V2 system
-  const scenario = selectScenarioV2(config.scenarioId);
+export function createInitialState(
+  sessionId: string,
+  config: GameConfig,
+  resolvedScenario?: ScenarioDefinition
+): GameState {
+  // Select scenario using resolved override when provided, otherwise built-in V2 selection.
+  const scenario = resolvedScenario || selectScenarioV2(config.scenarioId);
   const initialTimeSeconds = config.initialTimeToImpactMinutes * 60;
 
   // Get initial attribution confidence from first timeline entry
@@ -339,6 +345,13 @@ export function createInitialState(sessionId: string, config: GameConfig): GameS
     playerMessages: [],
     deliveredScenarioEvents: [],
   };
+
+  const runtimeSource = scenario.dslPackage ? 'dsl' : 'legacy-adapter';
+  const runtimePackage = scenario.dslPackage || buildLegacyScenarioDslPackage(scenario);
+  const runtimeInit = activateScenarioRuntime(state, runtimePackage, runtimeSource);
+  if (!runtimeInit.success) {
+    console.warn(`[RUNTIME INIT] ${runtimeInit.message}`);
+  }
 
   return state;
 }

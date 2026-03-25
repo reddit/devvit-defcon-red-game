@@ -28,6 +28,16 @@ import { generateCinematicImages } from './ai/imageGeneration';
 import { getGeminiApiKey } from './ai/gemini';
 import { getSalutation } from './utils/salutation';
 import { trackCommand, buildSessionAnalytics, saveSessionAnalytics, getRecentSessions, getSessionAnalytics, getSessionsForDate, getPostStats } from './game/analytics';
+import { validateScenarioDslPackage } from './game/scenarioValidator';
+import { generateScenarioDsl } from './scenarioGeneration/generateScenarioDsl';
+import { generateScenarioBundle } from './scenarioGeneration/generateScenarioBundle';
+import {
+  getBuiltInScenarioIds,
+  getRandomBuiltInScenarioId,
+  listPublishedScenarioIds,
+  savePublishedScenarioBundle,
+} from './game/scenarioCatalog';
+import type { ScenarioDslPackageV1 } from '../shared/types/scenarioDsl';
 
 const app = express();
 
@@ -48,6 +58,158 @@ async function ensureGeminiInitialized() {
       console.error('Failed to initialize Gemini API:', error);
     }
   }
+}
+
+const SCENARIO_DSL_ADMIN_ALLOWLIST = new Set<string>();
+const SCENARIO_DSL_DRAFT_INDEX_KEY = 'scenario-dsl:drafts:index';
+const SCENARIO_DSL_PUBLISHED_INDEX_KEY = 'scenario-dsl:published:index';
+
+type ScenarioDslDraftRecord = {
+  draftId: string;
+  createdAt: number;
+  updatedAt: number;
+  createdBy: string;
+  status: 'draft' | 'published';
+  sourcePrompt?: string;
+  notes?: string;
+  validation: ReturnType<typeof validateScenarioDslPackage>;
+  scenarioDsl: ScenarioDslPackageV1;
+  publishedAt?: number;
+};
+
+function scenarioDslDraftKey(draftId: string): string {
+  return `scenario-dsl:draft:${draftId}`;
+}
+
+function scenarioDslPublishedKey(scenarioId: string): string {
+  return `scenario-dsl:published:${scenarioId}`;
+}
+
+async function readJsonKey<T>(key: string): Promise<T | null> {
+  const raw = await redis.get(key);
+  if (!raw) {
+    return null;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch (error) {
+    console.error(`[SCENARIO DSL] Failed to parse key ${key}:`, error);
+    return null;
+  }
+}
+
+async function writeJsonKey<T>(key: string, value: T): Promise<void> {
+  await redis.set(key, JSON.stringify(value));
+}
+
+async function readStringIndex(key: string): Promise<string[]> {
+  const raw = await redis.get(key);
+  if (!raw) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((entry): entry is string => typeof entry === 'string');
+  } catch {
+    return [];
+  }
+}
+
+async function addToStringIndex(key: string, value: string): Promise<void> {
+  const current = await readStringIndex(key);
+  if (!current.includes(value)) {
+    current.push(value);
+    await writeJsonKey(key, current);
+  }
+}
+
+async function getCurrentUsernameLower(): Promise<string> {
+  const username = await reddit.getCurrentUsername();
+  return (username || '').toLowerCase();
+}
+
+async function isScenarioDslAdminUser(): Promise<boolean> {
+  const usernameLower = await getCurrentUsernameLower();
+  if (!usernameLower) {
+    return false;
+  }
+
+  if (SCENARIO_DSL_ADMIN_ALLOWLIST.has(usernameLower)) {
+    return true;
+  }
+
+  let configuredAdmins: unknown;
+  try {
+    configuredAdmins = await settings.get('scenarioDslAdmins');
+  } catch {
+    configuredAdmins = undefined;
+  }
+
+  if (typeof configuredAdmins !== 'string' || !configuredAdmins.trim()) {
+    return false;
+  }
+
+  const configuredSet = new Set(
+    configuredAdmins
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  return configuredSet.has(usernameLower);
+}
+
+async function requireScenarioDslAdmin(
+  res: express.Response
+): Promise<{ ok: true; usernameLower: string } | { ok: false }> {
+  const usernameLower = await getCurrentUsernameLower();
+  const isAdmin = await isScenarioDslAdminUser();
+  if (!isAdmin) {
+    res.status(403).json({ error: 'Admin access required for scenario DSL curation routes.' });
+    return { ok: false };
+  }
+
+  return { ok: true, usernameLower };
+}
+
+function buildDraftId(): string {
+  return `dsl_draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const BUILT_IN_SCENARIO_LABELS: Record<string, string> = {
+  rogue_dprk_slbm: 'Rogue DPRK SLBM Misfire',
+  russian_false_flag: 'Russian False Flag Operation',
+  pla_tech_demo: 'PLA Tech Demonstration',
+  iranian_proxy: 'Iranian Proxy Attack',
+  cyber_spoof: 'Cyber Spoof Attack',
+  us_accident: 'US Accident',
+};
+
+function toScenarioDisplayName(scenarioId: string): string {
+  return (
+    BUILT_IN_SCENARIO_LABELS[scenarioId] ||
+    scenarioId
+      .replace(/[_-]+/g, ' ')
+      .trim()
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+  );
+}
+
+async function buildScenarioSelectOptions(): Promise<Array<{ label: string; value: string }>> {
+  const builtIn = getBuiltInScenarioIds().map((id) => ({
+    label: toScenarioDisplayName(id),
+    value: id,
+  }));
+
+  const generatedIds = await listPublishedScenarioIds();
+  const generated = generatedIds.map((id) => ({
+    label: `Generated: ${toScenarioDisplayName(id)}`,
+    value: id,
+  }));
+
+  return [...builtIn, ...generated];
 }
 
 // Middleware for JSON body parsing
@@ -1895,6 +2057,250 @@ router.get<{ sessionId: string }, any>(
 );
 
 // ============================================================================
+// ADMIN SCENARIO DSL CURATION ROUTES
+// ============================================================================
+
+router.post<unknown, any, { dsl?: unknown; scenarioDsl?: unknown }>(
+  '/api/admin/scenario-dsl/validate',
+  async (req, res): Promise<void> => {
+    try {
+      const adminCheck = await requireScenarioDslAdmin(res);
+      if (!adminCheck.ok) {
+        return;
+      }
+
+      const candidate = req.body?.scenarioDsl ?? req.body?.dsl;
+      if (!candidate) {
+        res.status(400).json({ error: 'Request must include scenarioDsl payload.' });
+        return;
+      }
+
+      const validation = validateScenarioDslPackage(candidate);
+      res.json(validation);
+    } catch (error) {
+      console.error('[SCENARIO DSL] Validation route failed:', error);
+      res.status(500).json({ error: 'Failed to validate scenario DSL payload.' });
+    }
+  }
+);
+
+router.post<
+  unknown,
+  any,
+  { dsl?: unknown; scenarioDsl?: unknown; draftId?: string; notes?: string; sourcePrompt?: string }
+>(
+  '/api/admin/scenario-dsl/draft',
+  async (req, res): Promise<void> => {
+    try {
+      const adminCheck = await requireScenarioDslAdmin(res);
+      if (!adminCheck.ok) {
+        return;
+      }
+
+      const candidate = req.body?.scenarioDsl ?? req.body?.dsl;
+      if (!candidate) {
+        res.status(400).json({ error: 'Request must include scenarioDsl payload.' });
+        return;
+      }
+
+      const validation = validateScenarioDslPackage(candidate);
+      if (!validation.valid) {
+        res.status(400).json({ error: 'Scenario DSL failed validation.', validation });
+        return;
+      }
+
+      const incomingId = req.body?.draftId?.trim();
+      const draftId = incomingId || buildDraftId();
+      const key = scenarioDslDraftKey(draftId);
+      const existing = await readJsonKey<ScenarioDslDraftRecord>(key);
+      const now = Date.now();
+
+      const record: ScenarioDslDraftRecord = {
+        draftId,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        createdBy: existing?.createdBy || adminCheck.usernameLower,
+        status: 'draft',
+        sourcePrompt: req.body?.sourcePrompt || existing?.sourcePrompt,
+        notes: req.body?.notes || existing?.notes,
+        validation,
+        scenarioDsl: candidate as ScenarioDslPackageV1,
+      };
+
+      await writeJsonKey(key, record);
+      await addToStringIndex(SCENARIO_DSL_DRAFT_INDEX_KEY, draftId);
+
+      res.json({
+        success: true,
+        draftId,
+        validation,
+        scenarioDsl: record.scenarioDsl,
+      });
+    } catch (error) {
+      console.error('[SCENARIO DSL] Draft save route failed:', error);
+      res.status(500).json({ error: 'Failed to save scenario DSL draft.' });
+    }
+  }
+);
+
+router.post<
+  unknown,
+  any,
+  {
+    prompt?: string;
+    scenarioId?: string;
+    title?: string;
+    summary?: string;
+    era?: string;
+    playerRole?: string;
+  }
+>(
+  '/api/admin/scenario-dsl/generate',
+  async (req, res): Promise<void> => {
+    try {
+      const adminCheck = await requireScenarioDslAdmin(res);
+      if (!adminCheck.ok) {
+        return;
+      }
+
+      await ensureGeminiInitialized();
+
+      const creatorPrompt = (req.body?.prompt || '').trim();
+      if (!creatorPrompt) {
+        res.status(400).json({ error: 'prompt is required for scenario generation.' });
+        return;
+      }
+
+      const scenarioId =
+        (req.body?.scenarioId || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '_') || `generated_${Date.now()}`;
+      const title = (req.body?.title || '').trim() || 'Generated Crisis Scenario';
+
+      const generation = await generateScenarioDsl({
+        scenarioId,
+        title,
+        summary: req.body?.summary,
+        era: req.body?.era,
+        playerRole: req.body?.playerRole,
+        creatorPrompt,
+      });
+
+      if (!generation.success || !generation.scenarioDsl) {
+        res.status(422).json({
+          success: false,
+          error: generation.error || 'Scenario generation failed.',
+          validation: generation.validation,
+          rawText: generation.rawText,
+        });
+        return;
+      }
+
+      const draftId = buildDraftId();
+      const now = Date.now();
+      const draftRecord: ScenarioDslDraftRecord = {
+        draftId,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: adminCheck.usernameLower,
+        status: 'draft',
+        sourcePrompt: creatorPrompt,
+        validation: generation.validation,
+        scenarioDsl: generation.scenarioDsl,
+      };
+
+      await writeJsonKey(scenarioDslDraftKey(draftId), draftRecord);
+      await addToStringIndex(SCENARIO_DSL_DRAFT_INDEX_KEY, draftId);
+
+      res.json({
+        success: true,
+        draftId,
+        validation: generation.validation,
+        scenarioDsl: generation.scenarioDsl,
+        rawText: generation.rawText,
+      });
+    } catch (error) {
+      console.error('[SCENARIO DSL] Generate route failed:', error);
+      res.status(500).json({ error: 'Failed to generate scenario DSL draft.' });
+    }
+  }
+);
+
+router.post<unknown, any, { draftId?: string }>(
+  '/api/admin/scenario-dsl/publish',
+  async (req, res): Promise<void> => {
+    try {
+      const adminCheck = await requireScenarioDslAdmin(res);
+      if (!adminCheck.ok) {
+        return;
+      }
+
+      const draftId = (req.body?.draftId || '').trim();
+      if (!draftId) {
+        res.status(400).json({ error: 'draftId is required.' });
+        return;
+      }
+
+      const draftKey = scenarioDslDraftKey(draftId);
+      const draft = await readJsonKey<ScenarioDslDraftRecord>(draftKey);
+      if (!draft) {
+        res.status(404).json({ error: `Draft ${draftId} not found.` });
+        return;
+      }
+
+      const validation = validateScenarioDslPackage(draft.scenarioDsl);
+      if (!validation.valid) {
+        res.status(400).json({
+          error: 'Draft failed validation and cannot be published.',
+          validation,
+        });
+        return;
+      }
+
+      const scenarioId = draft.scenarioDsl.metadata.scenarioId;
+      const publishedDsl: ScenarioDslPackageV1 = {
+        ...draft.scenarioDsl,
+        metadata: {
+          ...draft.scenarioDsl.metadata,
+          publishState: 'published',
+        },
+      };
+
+      await writeJsonKey(scenarioDslPublishedKey(scenarioId), {
+        scenarioId,
+        draftId,
+        publishedAt: Date.now(),
+        publishedBy: adminCheck.usernameLower,
+        validation,
+        scenarioDsl: publishedDsl,
+      });
+      await addToStringIndex(SCENARIO_DSL_PUBLISHED_INDEX_KEY, scenarioId);
+
+      const updatedDraft: ScenarioDslDraftRecord = {
+        ...draft,
+        status: 'published',
+        publishedAt: Date.now(),
+        updatedAt: Date.now(),
+        validation,
+        scenarioDsl: publishedDsl,
+      };
+      await writeJsonKey(draftKey, updatedDraft);
+
+      res.json({
+        success: true,
+        scenarioId,
+        draftId,
+        publishedAt: updatedDraft.publishedAt,
+      });
+    } catch (error) {
+      console.error('[SCENARIO DSL] Publish route failed:', error);
+      res.status(500).json({ error: 'Failed to publish scenario DSL draft.' });
+    }
+  }
+);
+
+// ============================================================================
 // LEGACY COUNTER API ROUTES (keeping for now)
 // ============================================================================
 
@@ -1994,8 +2400,7 @@ router.post('/internal/on-app-install', async (_req, res): Promise<void> => {
 
 // Helper function to get random scenario ID
 function getRandomScenarioId(): string {
-  const scenarioIds = ['rogue_dprk_slbm', 'russian_false_flag', 'pla_tech_demo', 'iranian_proxy', 'cyber_spoof', 'us_accident'];
-  return scenarioIds[Math.floor(Math.random() * scenarioIds.length)];
+  return getRandomBuiltInScenarioId();
 }
 
 // Mod menu: Create 5-minute crisis
@@ -2081,6 +2486,7 @@ router.post('/internal/menu/post-create-20min', async (_req, res): Promise<void>
 // Mod menu: Create crisis with custom scenario selection
 router.post('/internal/menu/post-create-custom', async (req, res): Promise<void> => {
   try {
+    const options = await buildScenarioSelectOptions();
     // For Devvit, forms are handled through the platform
     // We'll return a form schema for scenario selection
     res.json({
@@ -2092,14 +2498,7 @@ router.post('/internal/menu/post-create-custom', async (req, res): Promise<void>
             label: 'Select Scenario',
             type: 'select',
             required: true,
-            options: [
-              { label: 'Rogue DPRK SLBM Misfire', value: 'rogue_dprk_slbm' },
-              { label: 'Russian False Flag Operation', value: 'russian_false_flag' },
-              { label: 'PLA Tech Demonstration', value: 'pla_tech_demo' },
-              { label: 'Iranian Proxy Attack', value: 'iranian_proxy' },
-              { label: 'Cyber Spoof Attack', value: 'cyber_spoof' },
-              { label: 'US Accident', value: 'us_accident' },
-            ],
+            options,
           },
           {
             name: 'configuredTime',
@@ -2141,6 +2540,165 @@ router.post('/internal/menu/post-create-custom-submit', async (req, res): Promis
     res.status(400).json({
       status: 'error',
       message: 'Failed to create post',
+    });
+  }
+});
+
+// Mod menu: Admin-only AI-generated scenario and post creation
+router.post('/internal/menu/post-create-ai-scenario', async (_req, res): Promise<void> => {
+  try {
+    const adminCheck = await requireScenarioDslAdmin(res);
+    if (!adminCheck.ok) {
+      return;
+    }
+
+    res.json({
+      form: {
+        title: 'Create AI Scenario Post (Admin)',
+        fields: [
+          {
+            name: 'scenarioId',
+            label: 'Scenario ID (slug)',
+            type: 'text',
+            required: true,
+            placeholder: 'future_crisis_berlin',
+          },
+          {
+            name: 'scenarioTitle',
+            label: 'Scenario Title',
+            type: 'text',
+            required: true,
+            placeholder: 'Berlin Escalation Crisis',
+          },
+          {
+            name: 'summary',
+            label: 'Scenario Summary',
+            type: 'text',
+            required: true,
+            placeholder: 'One-line summary of the crisis setup',
+          },
+          {
+            name: 'creatorPrompt',
+            label: 'AI Prompt',
+            type: 'text',
+            required: true,
+            placeholder: 'Describe desired scenario style, decisions, twists, and pacing',
+          },
+          {
+            name: 'era',
+            label: 'Era (optional)',
+            type: 'text',
+            required: false,
+            placeholder: '1960s / modern / near-future',
+          },
+          {
+            name: 'playerRole',
+            label: 'Player Role (optional)',
+            type: 'text',
+            required: false,
+            placeholder: 'President / Prime Minister / Commander',
+          },
+          {
+            name: 'postTitle',
+            label: 'Reddit Post Title (optional)',
+            type: 'text',
+            required: false,
+            placeholder: 'Optional custom title',
+          },
+          {
+            name: 'configuredTime',
+            label: 'Time to Impact (minutes)',
+            type: 'number',
+            required: true,
+            defaultValue: 20,
+            min: 5,
+            max: 20,
+          },
+        ],
+        submit: '/internal/menu/post-create-ai-scenario-submit',
+      },
+    });
+  } catch (error) {
+    console.error(`[AI SCENARIO MENU] Failed to render form: ${error}`);
+    res.status(400).json({
+      status: 'error',
+      message: 'Failed to load AI scenario form',
+    });
+  }
+});
+
+router.post('/internal/menu/post-create-ai-scenario-submit', async (req, res): Promise<void> => {
+  try {
+    const adminCheck = await requireScenarioDslAdmin(res);
+    if (!adminCheck.ok) {
+      return;
+    }
+
+    await ensureGeminiInitialized();
+
+    const scenarioId = String(req.body?.scenarioId || '').trim();
+    const scenarioTitle = String(req.body?.scenarioTitle || '').trim();
+    const summary = String(req.body?.summary || '').trim();
+    const creatorPrompt = String(req.body?.creatorPrompt || '').trim();
+    const era = String(req.body?.era || '').trim() || undefined;
+    const playerRole = String(req.body?.playerRole || '').trim() || undefined;
+    const postTitle = String(req.body?.postTitle || '').trim() || undefined;
+
+    const configuredTimeRaw = Number(req.body?.configuredTime ?? 20);
+    const configuredTime = Number.isFinite(configuredTimeRaw)
+      ? Math.max(5, Math.min(20, Math.floor(configuredTimeRaw)))
+      : 20;
+
+    if (!scenarioId || !scenarioTitle || !summary || !creatorPrompt) {
+      res.status(400).json({
+        status: 'error',
+        message:
+          'scenarioId, scenarioTitle, summary, and creatorPrompt are required.',
+      });
+      return;
+    }
+
+    const generation = await generateScenarioBundle({
+      scenarioId,
+      title: scenarioTitle,
+      summary,
+      era,
+      playerRole,
+      creatorPrompt,
+    });
+
+    if (!generation.success || !generation.bundle) {
+      res.status(422).json({
+        status: 'error',
+        message: generation.error || 'AI generation failed validation.',
+        validation: generation.validation,
+      });
+      return;
+    }
+
+    const published = await savePublishedScenarioBundle({
+      scenarioId: generation.bundle.scenarioDefinition.id,
+      publishedBy: adminCheck.usernameLower,
+      sourcePrompt: creatorPrompt,
+      scenarioDefinition: generation.bundle.scenarioDefinition,
+      dslPackage: generation.bundle.dslPackage,
+    });
+
+    const post = await createPost({
+      configuredTime,
+      scenarioId: published.scenarioId,
+      title: postTitle,
+    });
+
+    res.json({
+      message: `Published generated scenario "${published.scenarioId}" and created post ${post.id}.`,
+      navigateTo: `https://reddit.com/r/${context.subredditName}/comments/${post.id}`,
+    });
+  } catch (error) {
+    console.error(`[AI SCENARIO MENU] Failed to generate scenario post: ${error}`);
+    res.status(400).json({
+      status: 'error',
+      message: 'Failed to generate scenario and create post.',
     });
   }
 });

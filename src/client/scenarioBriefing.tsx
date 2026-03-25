@@ -1,7 +1,6 @@
 import { StrictMode, useState, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
-import { ScenarioId } from '../shared/types/game';
 import './index.css';
 
 interface GlobalStats {
@@ -16,7 +15,9 @@ function ScenarioBriefing() {
   const [stats, setStats] = useState<GlobalStats | null>(null);
 
   // Get scenario data from postData
-  const scenarioId = (context.postData?.scenarioId as ScenarioId) || 'rogue_dprk_slbm';
+  const scenarioId =
+    (typeof context.postData?.scenarioId === 'string' ? context.postData.scenarioId : '') ||
+    'rogue_dprk_slbm';
   const configuredTime = (context.postData?.configuredTime as number) || 31;
 
   // Fetch global stats

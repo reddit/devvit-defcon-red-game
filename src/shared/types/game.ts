@@ -1,3 +1,5 @@
+import type { ScenarioDslPackageV1, ScenarioRuntimeState } from './scenarioDsl';
+
 // ============================================================================
 // GAME STATE TYPES
 // ============================================================================
@@ -32,7 +34,8 @@ export type OrderType =
   | 'REQUEST_INTEL'
   | 'CONSULT_CABINET'
   | 'VIEW_SETTINGS'
-  | 'SET_GENDER';
+  | 'SET_GENDER'
+  | 'EXECUTE_SCENARIO_ACTION';
 
 export type MessageRole = 'advisor' | 'player' | 'system';
 
@@ -61,7 +64,7 @@ export type ScenarioId =
   | 'us_accident';
 
 export interface ScenarioDefinition {
-  id: ScenarioId;
+  id: string;
   name: string;
   summary: string;
   trueAttribution: 'DPRK' | 'Russia' | 'China' | 'Iran' | 'None' | 'USA';
@@ -105,6 +108,10 @@ export interface ScenarioDefinition {
     stateEffects?: ScenarioEventStateEffect[];
     agentActions?: ScenarioAgentAction[];
   }>;
+
+  // Optional declarative runtime package (v1).
+  // When present, backend can execute actions/effects through the scenario runtime.
+  dslPackage?: ScenarioDslPackageV1;
 }
 
 export type ScenarioEventStateEffect =
@@ -503,6 +510,9 @@ export interface GameState {
   // V5 - Sequential conversation threading
   currentConversationId?: string; // ID of the active conversation thread
   turnCount?: number; // Number of advisor responses in current thread (max 4)
+
+  // V6 - Declarative scenario runtime (backend-only for now).
+  runtime?: ScenarioRuntimeState;
 }
 
 // ============================================================================

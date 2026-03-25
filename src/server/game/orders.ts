@@ -5,6 +5,7 @@ import {
   calculateInterceptRendezvous,
 } from './interceptGeometry';
 import { getGenderDisplayName, getSalutation } from '../utils/salutation';
+import { tryExecuteRuntimeOrder } from './scenarioRuntime';
 
 /**
  * Launch interceptors from a base (reusable helper for manual and auto-launch)
@@ -101,6 +102,22 @@ export function launchInterceptors(
  */
 export function applyOrder(state: GameState, order: Order): { success: boolean; message: string } {
   try {
+    const runtimeAttempt = tryExecuteRuntimeOrder(state, order);
+    if (runtimeAttempt.handled) {
+      return {
+        success: runtimeAttempt.success,
+        message: runtimeAttempt.message,
+      };
+    }
+  } catch (runtimeError) {
+    console.error('Error in runtime order execution path:', runtimeError);
+  }
+
+  return applyLegacyOrder(state, order);
+}
+
+export function applyLegacyOrder(state: GameState, order: Order): { success: boolean; message: string } {
+  try {
     switch (order.orderType) {
       case 'SET_DEFCON':
         return setDefcon(state, order);
@@ -134,6 +151,12 @@ export function applyOrder(state: GameState, order: Order): { success: boolean; 
         return viewSettings(state, order);
       case 'SET_GENDER':
         return setGender(state, order);
+      case 'EXECUTE_SCENARIO_ACTION':
+        return {
+          success: false,
+          message:
+            'Scenario action runtime is not enabled for this scenario. Use built-in commands instead.',
+        };
       default:
         return { success: false, message: `Unknown order type: ${order.orderType}` };
     }

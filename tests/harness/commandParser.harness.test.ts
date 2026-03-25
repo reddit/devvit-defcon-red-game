@@ -76,6 +76,13 @@ describe('Command Parser Harness', () => {
     expect(cancel.order?.payload.target).toBe('DPRK');
   });
 
+  it('supports declarative scenario action command surface', () => {
+    const parsed = parseCommand('/action verify_launch_origin');
+    expect(parsed.matched).toBe(true);
+    expect(parsed.order?.orderType).toBe('EXECUTE_SCENARIO_ACTION');
+    expect(parsed.order?.payload.actionId).toBe('verify_launch_origin');
+  });
+
   it('exposes new capabilities in help text', () => {
     const help = getCommandHelp();
     expect(help).toContain('/intel');
@@ -84,6 +91,7 @@ describe('Command Parser Harness', () => {
     expect(help).toContain('/intel allies');
     expect(help).toContain('/recall');
     expect(help).toContain('/cancel');
+    expect(help).toContain('/action');
     expect(help).toContain('Plain-English examples');
   });
 });
